@@ -127,10 +127,10 @@ empty strings remain empty. This response has no overview or website, so the
 overview is empty and the website remains `None`.
 
 `vfinance.models.StockQuote` contains a `datetime.datetime` timestamp, its
-ISO 8601 `timestamp_str`, exchange, symbol, float-valued `open`, `high`, and
-`low` prices, integer `volume`, and an optional float-valued `close`. Prices use
-VND per traded unit; volume counts traded units. All input fields except `close`
-are required. `timestamp_str` is derived automatically from `timestamp`,
+ISO 8601 `timestamp_str`, exchange, symbol, float-valued `market_price`, `open`,
+`high`, and `low` prices, integer `volume`, and an optional float-valued `close`.
+Prices use VND per traded unit; volume counts traded units. All input fields
+except `close` are required. `timestamp_str` is derived automatically from `timestamp`,
 preserving fractional seconds and any timezone offset. Omitting `close` leaves
 it as `None`, indicating trading is ongoing and the closing price is not finalized.
 Like `SymbolInfo`, it is immutable. Timestamp timezone information is preserved.
@@ -138,9 +138,10 @@ Import it from `vfinance.models`, not the package root or an API module.
 
 Both models inherit from Pydantic v2 `BaseModel`. Constructors use keyword
 arguments and strict type validation; numeric strings and boolean volumes are
-not accepted. Unexpected fields and non-finite prices are rejected
-with `pydantic.ValidationError`. Source-specific parsing and normalization remain
-in the adapters; models do not change text case or strip supplied whitespace.
+not accepted. Undeclared input fields are ignored and omitted from serialized
+output. Non-finite prices are rejected with `pydantic.ValidationError`.
+Source-specific parsing and normalization remain in the adapters; models do not
+change text case or strip supplied whitespace.
 
 Use `model_dump()` for Python dictionaries, `model_dump(mode="json")` for
 JSON-compatible dictionaries, and `model_dump_json()` for JSON strings.
@@ -154,10 +155,11 @@ info_json = info.model_dump_json()
 restored = SymbolInfo.model_validate_json(info_json)
 ```
 
-`StockQuote.timestamp_str` is a computed output, not a constructor argument.
-Normal dumps include it. To serialize a quote for validation back into
-`StockQuote`, use `quote.model_dump_json(round_trip=True)`; this omits the
-computed field, which is recreated from the validated timestamp.
+`StockQuote.timestamp_str` is computed from `timestamp`; supplied input values
+are ignored. Normal dumps include it, so
+`StockQuote.model_validate_json(quote.model_dump_json())` accepts a quote's JSON
+and recomputes the field from the validated timestamp. Use
+`quote.model_dump_json(round_trip=True)` to omit computed output fields.
 For trusted updates, use `model_copy(update={...})` instead of
 `dataclasses.replace`. Copy updates are not revalidated; use `model_validate`
 or `model_validate_json` for untrusted input.
@@ -195,8 +197,8 @@ synthetic JSON and mocked transports, not live requests.
 ## Stock quotes
 
 `vfinance.stocks.get_quote(ticker)` is async and returns the latest available
-one-minute `StockQuote`, or `None` when a quote is unavailable. It accepts the
-same ticker formats and `raise_on_error` option as `get_info`, including
+trading-period `StockQuote`, or `None` when a quote is unavailable. It accepts
+the same ticker formats and `raise_on_error` option as `get_info`, including
 presence-based exception propagation regardless of the option's value.
 Lookup failures are logged with ticker context and the original traceback;
 cancellation propagates without failure logging.
@@ -222,7 +224,7 @@ Equivalent ticker formats share the same cached quote without renewing its TTL.
 
 ## Private quote lookup
 
-`vfinance._dnse.get_quote` retrieves the latest available one-minute OHLCV bar.
+`vfinance._dnse.get_quote` aggregates the latest available period's one-minute bars.
 It normalizes the ticker and requests
 `/chart-api/v2/ohlcs/stock?symbol=<CODE>&resolution=1&from=<START>&to=<END>`,
 starting at midnight today in Asia/Ho_Chi_Minh (UTC+7) and ending at the current
@@ -233,10 +235,13 @@ return `None` without requesting an out-of-range day.
 This matters on weekends and holidays: DNSE returns null arrays for reversed
 ranges, which otherwise look like invalid-symbol responses.
 
-The final aligned `t`, `o`, `h`, `l`, `c`, and `v` entries form the quote.
+The last `t` sets the timestamp, the first `o` sets the opening price, the maximum
+`h` and minimum `l` set the high and low, and the sum of `v` sets total volume.
+The last `c` sets both `close` and `market_price`. If it is null, `close` remains
+`None` and `market_price` uses the last `o` instead.
 Timestamps become timezone-aware UTC+7 datetimes, and prices are multiplied by
-1000 to convert the response's thousands of VND to VND. Volume must represent
-whole traded units. A null final `c` stays `None`; zero remains zero.
+1000 to convert the response's thousands of VND to VND. Every volume entry must
+represent whole traded units; zero prices remain zero.
 `get_info` supplies the authoritative listing exchange, rather than trusting a
 ticker prefix, and is fetched only after quote data is available.
 

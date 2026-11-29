@@ -81,6 +81,7 @@ def test_stock_quote_captures_values_with_an_optional_final_close(
         timestamp=timestamp,
         exchange="HOSE",
         symbol="FPT",
+        market_price=120_000.0,
         open=119_000.0,
         high=122_000.0,
         low=118_000.0,
@@ -93,6 +94,7 @@ def test_stock_quote_captures_values_with_an_optional_final_close(
         "timestamp_str": "2026-11-27T15:00:00+07:00",
         "exchange": "HOSE",
         "symbol": "FPT",
+        "market_price": 120_000.0,
         "open": 119_000.0,
         "high": 122_000.0,
         "low": 118_000.0,
@@ -120,6 +122,7 @@ def test_stock_quote_formats_timestamp_as_iso8601(
         timestamp=timestamp,
         exchange="HOSE",
         symbol="FPT",
+        market_price=120_000.0,
         open=119_000.0,
         high=122_000.0,
         low=118_000.0,
@@ -135,6 +138,7 @@ def test_stock_quote_derives_timestamp_string_after_replacing_timestamp() -> Non
         timestamp=datetime(2026, 11, 27, 15, 0, tzinfo=timezone(timedelta(hours=7))),
         exchange="HOSE",
         symbol="FPT",
+        market_price=120_000.0,
         open=119_000.0,
         high=122_000.0,
         low=118_000.0,
@@ -177,6 +181,7 @@ def test_stock_quote_dumps_iso_json_and_validates_round_trip_data() -> None:
         ),
         exchange="HOSE",
         symbol="FPT",
+        market_price=120_000.0,
         open=119_000.0,
         high=122_000.0,
         low=118_000.0,
@@ -184,7 +189,7 @@ def test_stock_quote_dumps_iso_json_and_validates_round_trip_data() -> None:
     )
 
     payload = json.loads(quote.model_dump_json())
-    restored = StockQuote.model_validate_json(quote.model_dump_json(round_trip=True))
+    restored = StockQuote.model_validate_json(quote.model_dump_json())
 
     assert payload == quote.model_dump(mode="json")
     assert payload["timestamp"] == "2026-11-27T15:00:00.654321+07:00"
@@ -195,17 +200,53 @@ def test_stock_quote_dumps_iso_json_and_validates_round_trip_data() -> None:
 
 
 @pytest.mark.parametrize(
+    "model",
+    [
+        SymbolInfo(exchange="HOSE", symbol="FPT", name="FPT", overview=""),
+        StockQuote(
+            timestamp=datetime(2026, 11, 27, 15, 0),
+            exchange="HOSE",
+            symbol="FPT",
+            market_price=120_000.0,
+            open=119_000.0,
+            high=122_000.0,
+            low=118_000.0,
+            volume=123_456,
+        ),
+    ],
+)
+def test_models_ignore_undeclared_input_fields(model: SymbolInfo | StockQuote) -> None:
+    result = type(model)(
+        **model.model_dump(round_trip=True),
+        unexpected={"source": "other-package"},
+        timestamp_str="incorrect",
+    )
+
+    assert not hasattr(result, "unexpected")
+    assert result.model_dump() == model.model_dump()
+    assert result.model_dump_json() == model.model_dump_json()
+
+    payload = json.loads(model.model_dump_json())
+    payload["unexpected"] = {"source": "other-package"}
+    payload["timestamp_str"] = "incorrect"
+    restored = type(model).model_validate_json(json.dumps(payload))
+
+    assert not hasattr(restored, "unexpected")
+    assert restored.model_dump() == model.model_dump()
+
+
+@pytest.mark.parametrize(
     ("field", "value", "error_type"),
     [
         ("name", 123, "string_type"),
         ("website", False, "string_type"),
-        ("unexpected", "value", "extra_forbidden"),
     ],
 )
 def test_symbol_info_rejects_invalid_fields(
     field: str, value: object, error_type: str
 ) -> None:
     data = {"exchange": "HOSE", "symbol": "FPT", "name": "FPT", "overview": ""}
+    data["unexpected"] = "ignored"
     data[field] = value
 
     with pytest.raises(ValidationError) as raised:
@@ -224,7 +265,6 @@ def test_symbol_info_rejects_invalid_fields(
         ("volume", True, "int_type"),
         ("high", float("inf"), "finite_number"),
         ("close", float("nan"), "finite_number"),
-        ("timestamp_str", "incorrect", "extra_forbidden"),
     ],
 )
 def test_stock_quote_rejects_invalid_fields(
@@ -234,10 +274,12 @@ def test_stock_quote_rejects_invalid_fields(
         "timestamp": datetime(2026, 11, 27, 15, 0),
         "exchange": "HOSE",
         "symbol": "FPT",
+        "market_price": 120_000.0,
         "open": 119_000.0,
         "high": 122_000.0,
         "low": 118_000.0,
         "volume": 123_456,
+        "unexpected": "ignored",
     }
     data[field] = value
 
@@ -256,6 +298,7 @@ def test_stock_quote_rejects_invalid_fields(
             timestamp=datetime(2026, 11, 27, 15, 0),
             exchange="HOSE",
             symbol="FPT",
+            market_price=120_000.0,
             open=119_000.0,
             high=122_000.0,
             low=118_000.0,

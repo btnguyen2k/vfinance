@@ -65,10 +65,11 @@ Keep source coverage in the source-test command, not the wheel check.
   Cache tests isolate the module registry and advance a controlled clock rather
   than sleeping.
 - `vfinance.models` defines immutable Pydantic v2 business models `SymbolInfo`
-  and `StockQuote`. Keep strict validation, forbid unexpected fields, and reject
-  non-finite prices. `StockQuote.timestamp_str` is a read-only computed ISO field
-  included in normal dumps. Use `model_dump`/`model_dump_json`, not dataclass
-  helpers; use `round_trip=True` when serializing quotes for input validation.
+  and `StockQuote`. Keep strict validation, ignore undeclared input fields, and
+  reject non-finite prices. `StockQuote.timestamp_str` is a read-only computed
+  ISO field included in normal dumps; supplied input values are ignored.
+  Use `model_dump`/`model_dump_json`, not dataclass helpers. Normal quote JSON
+  can be validated back into `StockQuote`; `round_trip=True` omits computed fields.
   Consumers import these types from `vfinance.models`; API modules reference
   them through normal module imports rather than re-exporting imported types.
 - `vfinance.utils.normalize_ticker` accepts `CODE`, `CODE.VN`, or `EXCHANGE:CODE`
@@ -82,14 +83,17 @@ Keep source coverage in the source-test command, not the wheel check.
   Exchange, instrument type, and index code are uppercase;
   GICS labels and other supplied text stay unchanged, including empty strings.
   Missing/null optional values are `None` and an unavailable overview is empty.
-  `vfinance._dnse.get_quote` reads the latest aligned one-minute OHLCV bar,
+  `vfinance._dnse.get_quote` aggregates the returned aligned one-minute OHLCV bars,
   starting from UTC+7 midnight and following `nextTime` backward over empty
   periods for at most 14 previous calendar days. JSON missing any of `t`, `o`,
   `h`, `l`, or `c` is an error response and returns `None`, independent of
   status/code/message fields. Keep request ranges valid while stepping back:
   reversed ranges return null arrays that resemble invalid symbols. It returns
-  UTC+7 datetimes and VND prices (response prices times 1000), preserves null
-  closing prices, validates whole-unit volume, and uses `get_info` for the
+  UTC+7 datetimes and VND prices (response prices times 1000). Use the last `t`
+  for the timestamp, the first `o` for open, maximum `h` for high, minimum `l`
+  for low, and summed `v` for volume. The last `c` supplies close and market_price;
+  if null, keep close as None and use the last `o` for market_price. Validate each
+  bar's whole-unit volume and use `get_info` for the
   authoritative listing exchange. Missing symbols/history/profiles return
   `None`; service/data/transport errors and cancellation propagate.
   `vfinance.stocks.get_info` caches successful profiles in `SYMBOL-INFO`, keyed

@@ -64,7 +64,7 @@ async def get_info(ticker: str, **kwargs: object) -> models.SymbolInfo | None:
 
 
 async def get_quote(ticker: str, **kwargs: object) -> models.StockQuote | None:
-    """Retrieve the latest available one-minute VN stock quote.
+    """Retrieve a VN stock quote for the latest available trading period.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -80,10 +80,11 @@ async def get_quote(ticker: str, **kwargs: object) -> models.StockQuote | None:
     Returns:
         vfinance.models.StockQuote | None: An immutable quote containing its
             date and time in Asia/Ho_Chi_Minh, reported listing exchange, symbol,
-            OHLC prices in VND, and volume in traded units. The closing price
-            may be None if it has not been finalized. Returns None when a quote
-            is unavailable. Invalid input and lookup failures also return None
-            unless raise_on_error is supplied.
+            latest market price and OHLC prices in VND, and total volume in
+            traded units for the period. The closing price may be None if it has
+            not been finalized. Returns None when a quote is unavailable.
+            Invalid input and lookup failures also return None unless
+            raise_on_error is supplied.
 
     Raises:
         TypeError: ticker is not a string and raise_on_error is supplied.

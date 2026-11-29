@@ -109,10 +109,11 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
             contain only ASCII letters and cannot be combined with .VN.
 
     Returns:
-        vfinance.models.StockQuote | None: The latest available one-minute
-            quote, with an Asia/Ho_Chi_Minh timestamp, prices in VND, and
-            traded-unit volume. The reported listing exchange is uppercase.
-            A null closing price remains None. Returns None for an invalid or
+        vfinance.models.StockQuote | None: A quote summarizing the returned
+            one-minute bars, with the latest Asia/Ho_Chi_Minh timestamp, prices
+            in VND, and total traded-unit volume. The reported listing exchange
+            is uppercase. A null closing price remains None, with market_price
+            using the last bar's opening price instead. Returns None for an invalid or
             missing symbol, an error response without the required quote fields,
             an unavailable listing profile, or no quote within today and the
             previous 14 days.
@@ -196,15 +197,19 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         quote_time = datetime.fromtimestamp(timestamp, tz=_MARKET_TIMEZONE)
     except (OverflowError, OSError) as error:
         raise ValueError("DNSE quote timestamp is out of range") from error
-    open_price = _get_quote_price(columns[1][-1], "o")
-    high_price = _get_quote_price(columns[2][-1], "h")
-    low_price = _get_quote_price(columns[3][-1], "l")
+    open_price = _get_quote_price(columns[1][0], "o")
+    high_price = max(_get_quote_price(value, "h") for value in columns[2])
+    low_price = min(_get_quote_price(value, "l") for value in columns[3])
     close = (
         _get_quote_price(columns[4][-1], "c") if columns[4][-1] is not None else None
     )
-    volume = _get_quote_number(columns[5][-1], "v")
-    if volume != int(volume):
-        raise ValueError("DNSE quote volume must use whole traded units")
+    market_price = close if close is not None else _get_quote_price(columns[1][-1], "o")
+    volume = 0
+    for value in columns[5]:
+        bar_volume = _get_quote_number(value, "v")
+        if bar_volume != int(bar_volume):
+            raise ValueError("DNSE quote volume must use whole traded units")
+        volume += int(bar_volume)
 
     info = await get_info(symbol)
     if info is None:
@@ -213,10 +218,11 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         timestamp=quote_time,
         exchange=info.exchange,
         symbol=symbol,
+        market_price=market_price,
         open=open_price,
         high=high_price,
         low=low_price,
-        volume=int(volume),
+        volume=volume,
         close=close,
     )
 

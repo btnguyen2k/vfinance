@@ -289,7 +289,7 @@ def quote_profile(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     ("ticker", "symbol"),
     [("fpt", "FPT"), (" HNX:Fpt ", "FPT"), ("FPT.vn", "FPT"), ("ABC.Z.VN", "ABC.Z")],
 )
-def test_get_quote_reads_the_latest_bar_in_vnd_and_market_time(
+def test_get_quote_aggregates_bars_in_vnd_and_market_time(
     ticker: str,
     symbol: str,
     quote_now: datetime,
@@ -306,10 +306,11 @@ def test_get_quote_reads_the_latest_bar_in_vnd_and_market_time(
         timestamp=datetime.fromtimestamp(end - 60, tz=_dnse._MARKET_TIMEZONE),
         exchange="HOSE",
         symbol=symbol,
-        open=44_600.0,
+        market_price=44_700.0,
+        open=44_000.0,
         high=44_900.0,
-        low=44_500.0,
-        volume=456,
+        low=43_900.0,
+        volume=579,
         close=44_700.0,
     )
     quote_transport.assert_awaited_once_with(
@@ -319,6 +320,42 @@ def test_get_quote_reads_the_latest_bar_in_vnd_and_market_time(
     quote_profile.assert_awaited_once_with(symbol)
     assert result.timestamp.utcoffset() == timedelta(hours=7)
     assert result.timestamp_str == "2026-11-30T10:29:00+07:00"
+
+
+def test_get_quote_includes_intermediate_extremes_and_all_volume(
+    quote_now: datetime,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    end = int(quote_now.timestamp())
+    quote_payload.update(
+        {
+            "t": [end - 180, end - 120, end - 60],
+            "o": [44.0, 44.6, 44.7],
+            "h": [44.4, 45.2, 44.9],
+            "l": [43.9, 43.2, 44.5],
+            "c": [44.3, 44.7, 44.8],
+            "v": [123, 456.0, 789],
+        }
+    )
+    quote_transport.return_value = HttpResponse(
+        status=200, content=json.dumps(quote_payload)
+    )
+
+    result = asyncio.run(_dnse.get_quote("FPT"))
+
+    assert result == StockQuote(
+        timestamp=datetime.fromtimestamp(end - 60, tz=_dnse._MARKET_TIMEZONE),
+        exchange="HOSE",
+        symbol="FPT",
+        market_price=44_800.0,
+        open=44_000.0,
+        high=45_200.0,
+        low=43_200.0,
+        volume=1368,
+        close=44_800.0,
+    )
 
 
 @pytest.mark.parametrize("has_history", [False, True])
@@ -505,7 +542,7 @@ def test_get_quote_stops_after_fourteen_days_of_empty_history(
 
 
 @pytest.mark.parametrize("close", [None, 0.0])
-def test_get_quote_preserves_null_and_zero_closing_prices(
+def test_get_quote_preserves_null_and_zero_close_with_a_market_price(
     close: float | None,
     quote_payload: dict[str, object],
     quote_transport: AsyncMock,
@@ -520,7 +557,24 @@ def test_get_quote_preserves_null_and_zero_closing_prices(
 
     assert result is not None
     assert result.close == close
-    assert result.open == 44_600.0
+    assert result.market_price == (44_600.0 if close is None else 0.0)
+    assert result.open == 44_000.0
+
+
+def test_get_quote_rejects_an_invalid_fallback_market_price(
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    quote_payload["c"] = [44.3, None]
+    quote_payload["o"] = [44.0, None]
+    quote_transport.return_value = HttpResponse(
+        status=200, content=json.dumps(quote_payload)
+    )
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_quote("FPT"))
+    quote_profile.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -577,12 +631,17 @@ def test_get_quote_propagates_invalid_json(
     [
         ("c", None),
         ("v", [123]),
-        ("o", [44.0, "44.6"]),
+        ("o", ["44.0", 44.6]),
         ("h", [44.4, float("nan")]),
+        ("h", [float("nan"), 44.9]),
+        ("l", [-1.0, 44.5]),
         ("v", [123, 1.5]),
+        ("v", [1.5, 456]),
+        ("v", [0.5, 0.5]),
+        ("v", [True, 456]),
         ("t", [0, True]),
         ("t", [0, 1e300]),
-        ("o", [44.0, 1e308]),
+        ("o", [1e308, 44.6]),
     ],
 )
 def test_get_quote_rejects_malformed_arrays_and_quote_values(

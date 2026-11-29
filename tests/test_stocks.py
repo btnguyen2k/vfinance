@@ -210,6 +210,7 @@ def quote() -> StockQuote:
         timestamp=datetime(2026, 11, 27, 15, 0, tzinfo=timezone(timedelta(hours=7))),
         exchange="HOSE",
         symbol="FPT",
+        market_price=120_000.0,
         open=119_000.0,
         high=122_000.0,
         low=118_000.0,

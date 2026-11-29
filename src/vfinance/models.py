@@ -11,7 +11,8 @@ class SymbolInfo(BaseModel):
     """Immutable profile details for researching a Vietnamese market instrument.
 
     The exchange, symbol, name, and overview fields are required. All remaining
-    fields default to None. Supplied text is preserved.
+    fields default to None. Supplied text is preserved. Undeclared input fields
+    are ignored.
 
     Attributes:
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
@@ -38,12 +39,11 @@ class SymbolInfo(BaseModel):
 
     Raises:
         pydantic.ValidationError: A required field is missing, a value has an
-            incorrect type, an unexpected field is supplied, or an immutable
-            field is changed.
+            incorrect type, or an immutable field is changed.
     """
 
     model_config = ConfigDict(
-        frozen=True, strict=True, extra="forbid", allow_inf_nan=False
+        frozen=True, strict=True, extra="ignore", allow_inf_nan=False
     )
 
     exchange: str
@@ -67,7 +67,7 @@ class StockQuote(BaseModel):
 
     All input fields except close are required. Prices are in Vietnamese dong
     (VND) per traded unit, and volume counts traded units. Prices must be finite.
-    Timestamp timezone information is preserved.
+    Timestamp timezone information is preserved. Undeclared input fields are ignored.
 
     Attributes:
         timestamp (datetime.datetime): Date and time represented by the quote.
@@ -75,27 +75,28 @@ class StockQuote(BaseModel):
             preserving fractional seconds and any timezone offset.
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
         symbol (str): Traded instrument code, such as FPT.
+        market_price (float): Latest available market price for the trading period.
         open (float): Opening price for the trading period.
         high (float): Highest price reached during the trading period.
         low (float): Lowest price reached during the trading period.
         volume (int): Total traded volume for the trading period.
         close (float | None): Final closing price for the trading period.
-            Defaults to None while trading is ongoing and the closing price
+            Might be None while trading is ongoing and the closing price
             has not been finalized.
 
     Raises:
         pydantic.ValidationError: A required field is missing, a value has an
-            incorrect type, a price is not finite, an unexpected field is
-            supplied, or an immutable field is changed.
+            incorrect type, a price is not finite, or an immutable field is changed.
     """
 
     model_config = ConfigDict(
-        frozen=True, strict=True, extra="forbid", allow_inf_nan=False
+        frozen=True, strict=True, extra="ignore", allow_inf_nan=False
     )
 
     timestamp: datetime
     exchange: str
     symbol: str
+    market_price: float
     open: float
     high: float
     low: float
