@@ -1,11 +1,13 @@
 import asyncio
+import json
 import logging
-from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, Mock
+from datetime import datetime, timedelta, timezone, tzinfo
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from vfinance import _cache, stocks
+from vfinance._utils import HttpResponse
 from vfinance.models import StockQuote, SymbolInfo
 
 
@@ -348,3 +350,302 @@ def test_get_quote_propagates_cancellation(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(stocks.get_quote("FPT", **kwargs))
     assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
+
+
+@pytest.fixture
+def history_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    now = datetime(2026, 11, 30, 10, 30, tzinfo=timezone(timedelta(hours=7)))
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(stocks, "datetime", FixedDateTime)
+    return now
+
+
+@pytest.fixture
+def history_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    lookup = AsyncMock()
+    monkeypatch.setattr(stocks._dnse, "get_history", lookup)
+    return lookup
+
+
+@pytest.fixture
+def history(history_now: datetime, quote: StockQuote) -> list[StockQuote]:
+    end = history_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return [
+        quote.model_copy(update={"timestamp": end - timedelta(days=days)})
+        for days in (35, 30, 5, 3, 0)
+    ]
+
+
+@pytest.mark.parametrize("code", ["FPT", "ABC.Z"])
+def test_get_history_shares_five_year_data_and_filters_calendar_days(
+    code: str,
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+) -> None:
+    history = [quote.model_copy(update={"symbol": code}) for quote in history]
+    history_lookup.return_value = list(reversed(history))
+    first_ticker = f" hose:{code.lower()} "
+
+    assert asyncio.run(stocks.get_history(first_ticker, 1)) == []
+    assert asyncio.run(stocks.get_history(f"{code}.VN", 5)) == history[2:4]
+    assert asyncio.run(stocks.get_history(code, 60)) == history[:4]
+    history_lookup.assert_awaited_once_with(first_ticker, 1826)
+    assert _cache.get("STOCK-HISTORY", code) == history
+    assert _cache.get("STOCK-QUOTE", code) is None
+    assert _cache.get("SYMBOL-INFO", code) is None
+
+
+@pytest.mark.parametrize("num_days", [0, -7])
+def test_get_history_defaults_non_positive_windows_to_thirty_days(
+    num_days: int,
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+) -> None:
+    history_lookup.return_value = history
+
+    assert asyncio.run(stocks.get_history("FPT", num_days)) == history[1:4]
+    assert asyncio.run(stocks.get_history("FPT.VN", 30)) == history[1:4]
+    history_lookup.assert_awaited_once_with("FPT", 1826)
+
+
+def test_get_history_does_not_expose_the_cached_list(
+    history_lookup: AsyncMock, history: list[StockQuote]
+) -> None:
+    history_lookup.return_value = history
+    result = asyncio.run(stocks.get_history("FPT", 60))
+
+    assert result == history[:4]
+    result.clear()
+    assert asyncio.run(stocks.get_history("FPT.VN", 60)) == history[:4]
+    assert _cache.get("STOCK-HISTORY", "FPT") == history
+    history_lookup.assert_awaited_once()
+
+
+def test_get_history_refreshes_after_seven_days_without_renewing_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+) -> None:
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(_cache, "monotonic", clock)
+    updated = [
+        quote.model_copy(update={"market_price": 121_000.0}) for quote in history
+    ]
+    history_lookup.side_effect = [history, updated]
+
+    assert asyncio.run(stocks.get_history("FPT")) == history[1:4]
+    clock.return_value = 100.0 + 604800 - 1
+    assert asyncio.run(stocks.get_history("FPT.VN")) == history[1:4]
+    clock.return_value = 100.0 + 604800
+    assert asyncio.run(stocks.get_history("HOSE:FPT")) == updated[1:4]
+    assert history_lookup.await_count == 2
+
+
+def test_get_history_rechecks_calendar_bounds_without_daily_cache_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+    history_now: datetime,
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+) -> None:
+    history_lookup.return_value = history[:-1]
+    assert asyncio.run(stocks.get_history("FPT")) == history[1:4]
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = history_now + timedelta(days=1)
+    monkeypatch.setattr(stocks, "datetime", clock)
+
+    assert asyncio.run(stocks.get_history("FPT.VN")) == history[2:4]
+    history_lookup.assert_awaited_once()
+
+
+def test_get_history_handles_leap_day_five_year_lookbacks(
+    monkeypatch: pytest.MonkeyPatch, history_lookup: AsyncMock
+) -> None:
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime(
+        2024, 2, 29, 10, 30, tzinfo=timezone(timedelta(hours=7))
+    )
+    monkeypatch.setattr(stocks, "datetime", clock)
+    history_lookup.return_value = []
+
+    assert asyncio.run(stocks.get_history("FPT")) == []
+    history_lookup.assert_awaited_once_with("FPT", 1827)
+
+
+def test_get_history_limits_large_windows_to_five_years(
+    history_now: datetime,
+    history_lookup: AsyncMock,
+    quote: StockQuote,
+) -> None:
+    earliest = history_now.replace(year=2021, hour=0, minute=0, second=0, microsecond=0)
+    before = quote.model_copy(update={"timestamp": earliest - timedelta(seconds=1)})
+    first = quote.model_copy(update={"timestamp": earliest})
+    history_lookup.return_value = [before, first, quote]
+
+    assert asyncio.run(stocks.get_history("FPT", 10**20)) == [first, quote]
+    history_lookup.assert_awaited_once_with("FPT", 1826)
+
+
+def test_get_history_caches_empty_datasets(
+    history_now: datetime,
+    history_lookup: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    history_lookup.return_value = []
+
+    assert asyncio.run(stocks.get_history("FPT")) == []
+    assert asyncio.run(stocks.get_history("FPT.VN", 60)) == []
+    history_lookup.assert_awaited_once_with("FPT", 1826)
+    assert _cache.get("STOCK-HISTORY", "FPT") == []
+    assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
+def test_get_history_retries_unavailable_symbols_without_logging(
+    kwargs: dict[str, object],
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    history_lookup.side_effect = [None, history]
+
+    assert asyncio.run(stocks.get_history("FPT", **kwargs)) is None
+    assert _cache.get("STOCK-HISTORY", "FPT") is None
+    assert asyncio.run(stocks.get_history("FPT.VN", **kwargs)) == history[1:4]
+    assert history_lookup.await_count == 2
+    assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
+
+
+def test_get_history_logs_and_retries_original_errors(
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = RuntimeError("History lookup failed")
+    history_lookup.side_effect = [error, history]
+
+    assert asyncio.run(stocks.get_history("FPT", 14, unrelated=True)) is None
+    assert _cache.get("STOCK-HISTORY", "FPT") is None
+    assert asyncio.run(stocks.get_history("FPT.VN", 14)) == history[2:4]
+    (record,) = [
+        record for record in caplog.records if record.name == "vfinance.stocks"
+    ]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None and record.exc_info[1] is error
+    assert "FPT" in record.getMessage()
+    assert "num_days=14" in record.getMessage()
+    assert "RuntimeError: History lookup failed" in record.getMessage()
+
+
+@pytest.mark.parametrize("raise_on_error", [False, None])
+def test_get_history_raises_the_logged_error_when_keyword_is_supplied(
+    raise_on_error: object,
+    history_now: datetime,
+    history_lookup: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = RuntimeError("History lookup failed")
+    history_lookup.side_effect = error
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(stocks.get_history("FPT", 14, raise_on_error=raise_on_error))
+    assert raised.value is error
+    history_lookup.assert_awaited_once_with("FPT", 1826)
+    (record,) = [
+        record for record in caplog.records if record.name == "vfinance.stocks"
+    ]
+    assert record.exc_info is not None and record.exc_info[1] is error
+
+
+@pytest.mark.parametrize(
+    ("ticker", "num_days", "error_type"),
+    [
+        ("", 30, ValueError),
+        ("HOSE:FPT.VN", 30, ValueError),
+        (None, 30, TypeError),
+        ("FPT", True, TypeError),
+        ("FPT", "30", TypeError),
+        ("FPT", 30.0, TypeError),
+    ],
+)
+def test_get_history_rejects_invalid_inputs_before_using_the_cache(
+    ticker: object,
+    num_days: object,
+    error_type: type[Exception],
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+) -> None:
+    _cache.set("STOCK-HISTORY", "FPT", history)
+
+    assert asyncio.run(stocks.get_history(ticker, num_days)) is None  # type: ignore[arg-type]
+    with pytest.raises(error_type):
+        asyncio.run(stocks.get_history(ticker, num_days, raise_on_error=False))  # type: ignore[arg-type]
+    history_lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
+def test_get_history_propagates_cancellation_without_logging(
+    kwargs: dict[str, object],
+    history_now: datetime,
+    history_lookup: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    history_lookup.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(stocks.get_history("FPT", **kwargs))
+    assert _cache.get("STOCK-HISTORY", "FPT") is None
+    assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
+
+
+def test_get_history_integrates_daily_quotes_and_listing_exchange(
+    monkeypatch: pytest.MonkeyPatch, history_now: datetime
+) -> None:
+    monkeypatch.setattr(stocks._dnse, "datetime", stocks.datetime)
+    end = int(
+        history_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    )
+    fetch = AsyncMock(
+        side_effect=[
+            HttpResponse(
+                status=200,
+                content=json.dumps(
+                    {
+                        "t": [end - 35 * 86400, end - 3 * 86400],
+                        "o": [44.0, 45.0],
+                        "h": [44.9, 46.0],
+                        "l": [43.9, 44.9],
+                        "c": [44.7, 45.6],
+                        "v": [123, 456.0],
+                    }
+                ),
+            ),
+            HttpResponse(
+                status=200,
+                content=json.dumps(
+                    {"data": [{"symbol": "FPT", "floor": "HOSE", "companyName": "FPT"}]}
+                ),
+            ),
+        ]
+    )
+    monkeypatch.setattr(stocks._dnse._utils, "fetch_url_async", fetch)
+
+    result = asyncio.run(stocks.get_history(" HNX:Fpt ", 30))
+
+    assert result is not None and len(result) == 1
+    assert result[0].exchange == "HOSE"
+    assert result[0].close == 45_600.0
+    assert result[0].market_price == 45_600.0
+    assert result[0].volume == 456
+    assert len(asyncio.run(stocks.get_history("FPT.VN", 60))) == 2
+    assert fetch.await_args_list == [
+        call(
+            f"https://api.dnse.com.vn/chart-api/v2/ohlcs/stock"
+            f"?symbol=FPT&resolution=1D&from={end - 1826 * 86400}&to={end}"
+        ),
+        call("https://api.dnse.com.vn/market-api/tickers?symbol=FPT"),
+    ]

@@ -38,8 +38,8 @@ Keep source coverage in the source-test command, not the wheel check.
 ## Architecture
 
 - vfinance is a typed, `src`-layout library for Vietnam stock-market data.
-  Implemented APIs include private HTTP utilities and async symbol information
-  and quotes in `vfinance.stocks`; the history and event APIs are tracked in the
+  Implemented APIs include private HTTP utilities and async symbol information,
+  quotes, and daily history in `vfinance.stocks`; the event API is tracked in the
   [roadmap](../docs/roadmap.md).
 - `pyproject.toml` owns package metadata, dependency ranges, tool configuration,
   and the package version. `vfinance.__version__` reads installed distribution
@@ -96,6 +96,13 @@ Keep source coverage in the source-test command, not the wheel check.
   bar's whole-unit volume and use `get_info` for the
   authoritative listing exchange. Missing symbols/history/profiles return
   `None`; service/data/transport errors and cancellation propagate.
+  `vfinance._dnse.get_history` requests `resolution=1D` for the prior `num_days`
+  calendar days ending at Asia/Ho_Chi_Minh midnight today. Non-positive integers
+  use 30 days; booleans and non-integers are rejected. Return one `StockQuote`
+  per daily row in response order, with VND prices and whole-unit volume.
+  A null close uses the same row's open for market_price. Validate all rows before
+  one listing lookup; empty arrays return `[]`, and missing fields, all-null arrays,
+  HTTP 404, or an unavailable profile return `None`.
   `vfinance.stocks.get_info` caches successful profiles in `SYMBOL-INFO`, keyed
   by the normalized symbol, for 86400 seconds (24 hours). Cache misses delegate
   to this adapter; missing symbols and lookup errors are not cached.
@@ -108,6 +115,16 @@ Keep source coverage in the source-test command, not the wheel check.
   `vfinance.stocks.get_quote` follows the same normalization and error policy,
   caching only successful quotes in `STOCK-QUOTE` for 300 seconds (5 minutes).
   Missing quotes and lookup failures are not cached.
+  `vfinance.stocks.get_history` shares a five-calendar-year dataset per normalized
+  ticker in `STOCK-HISTORY` for 604800 seconds (7 days), including empty datasets.
+  Filter the requested calendar-day window on every call, with an inclusive start,
+  exclusive Asia/Ho_Chi_Minh midnight today, and a five-year lower bound.
+  Use February 28 for a leap-day lookback into a non-leap year. Return a new list
+  ordered oldest to newest; never expose the cached list to caller mutation.
+  Non-positive counts use 30 days. Missing symbols and errors are not cached.
+  Logging, ignored kwargs, presence-based raise_on_error, and cancellation follow
+  the other public stock APIs. Newly completed sessions can remain absent until
+  cache expiry; do not add daily invalidation to the seven-day policy.
 - Tests exercise the installed editable package during development and the
   installed wheel in the distribution job. Package smoke tests also import with
   Python's `-I` isolation from a temporary directory and verify `py.typed`.

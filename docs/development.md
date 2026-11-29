@@ -18,17 +18,17 @@ vfinance
 |   `-- vfinance
 |       |-- __init__.py     # Package entry point and version
 |       |-- _cache.py       # Private LRU domains and per-entry TTL
-|       |-- _dnse.py        # Private DNSE/Entrade profiles and quotes
+|       |-- _dnse.py        # Private DNSE/Entrade profiles, quotes, and history
 |       |-- _utils.py       # Private async HTTP utilities
 |       |-- models.py       # Shared business data models
-|       |-- stocks.py       # Public symbol information and quote APIs
+|       |-- stocks.py       # Public symbol information, quote, and history APIs
 |       |-- utils.py        # Public ticker normalization
 |       `-- py.typed        # PEP 561 typing marker
 |-- tests
 |   |-- test_cache.py       # Domain lifecycle, LRU behavior, and TTL
 |   |-- test_dnse.py        # Symbol JSON parsing and fetching
 |   |-- test_package.py     # Installation and package-data smoke tests
-|   |-- test_stocks.py      # Public symbol API delegation and errors
+|   |-- test_stocks.py      # Public stock API delegation, caching, and errors
 |   |-- test_ticker_utils.py # Public ticker normalization
 |   `-- test_utils.py       # HTTP helper behavior and error handling
 |-- .editorconfig
@@ -253,6 +253,69 @@ Other HTTP failures, malformed quote data, transport errors, and cancellation
 propagate. An empty response whose `nextTime` does not move backward is rejected
 instead of looping indefinitely. Tests use a controlled market clock and
 synthetic responses.
+
+## Stock history
+
+`vfinance.stocks.get_history(ticker, num_days=30)` returns the available daily
+quotes within the preceding calendar-day window ending at Asia/Ho_Chi_Minh
+midnight today. The start is inclusive and today's midnight is exclusive.
+Non-positive counts use 30 days; requests are limited to the last five calendar
+years. Results are ordered oldest to newest. An empty list means there are no
+available quotes in the selected window; `None` means an unavailable symbol or
+an ordinary lookup failure.
+
+The wrapper uses the same presence-based `raise_on_error`, detailed failure
+logging, ignored extra keywords, and cancellation behavior as the other stock
+APIs. Returned lists are independent of the cached list; their quote objects
+remain immutable.
+
+```python
+import asyncio
+
+from vfinance import stocks
+
+
+async def main():
+    history = await stocks.get_history("FPT", num_days=30)
+    if history is not None:
+        for quote in history:
+            print(quote.timestamp_str, quote.close, quote.volume)
+
+
+asyncio.run(main())
+```
+
+The normalized ticker identifies a shared five-calendar-year dataset in
+`STOCK-HISTORY`, reused for 604800 seconds (7 days). Leap-day lookbacks use
+February 28 when the target year has no February 29. Different `num_days` values
+filter the same cached dataset rather than fetching or retaining separate
+partial histories. Empty datasets are cached; unavailable symbols and lookup
+errors are not. Reads do not renew expiry.
+
+The calendar window is evaluated on every call, but newly completed sessions
+can be absent until the seven-day cache expires. The private adapter is queried
+again after expiry rather than at every market midnight.
+
+## Private daily history lookup
+
+`vfinance._dnse.get_history(ticker, num_days=30)` requests daily bars with
+`resolution=1D` from the chart endpoint. The window ends at midnight today in
+Asia/Ho_Chi_Minh and starts `num_days` calendar days earlier. Non-positive
+integers use 30 days; booleans and non-integer counts raise `TypeError`.
+The window counts calendar days, not trading sessions, so weekends and holidays
+can leave fewer daily bars than the requested number of days.
+
+Each aligned `t`, `o`, `h`, `l`, `c`, and `v` row becomes a `StockQuote` in response
+order. Timestamps retain the market timezone, prices are converted to VND, and
+volume must represent whole traded units. Each day's close is also its
+`market_price`; a null close remains `None` and uses that same day's open for
+`market_price`. All daily bars are validated before one `get_info` lookup supplies
+the authoritative exchange for the result.
+
+Empty arrays return `[]` without a profile lookup. HTTP 404, missing required
+fields, all-null arrays, or an unavailable listing profile return `None`.
+Other HTTP failures, malformed JSON or daily bars, transport errors, and
+cancellation propagate as in the private quote adapter.
 
 ## Internal cache
 

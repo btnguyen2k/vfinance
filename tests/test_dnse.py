@@ -725,3 +725,286 @@ def test_get_quote_propagates_listing_lookup_failures(
         asyncio.run(_dnse.get_quote("FPT"))
     assert raised.value is error
     quote_transport.assert_awaited_once()
+
+
+@pytest.fixture
+def history_payload(quote_now: datetime) -> dict[str, object]:
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    return {
+        "t": [end - 2 * 86400, end - 86400],
+        "o": [44.0, 45.0],
+        "h": [44.9, 46.0],
+        "l": [43.9, 44.9],
+        "c": [44.7, 45.6],
+        "v": [123, 456.0],
+    }
+
+
+@pytest.fixture
+def history_transport(
+    monkeypatch: pytest.MonkeyPatch, history_payload: dict[str, object]
+) -> AsyncMock:
+    fetch = AsyncMock(
+        return_value=HttpResponse(status=200, content=json.dumps(history_payload))
+    )
+    monkeypatch.setattr(_dnse._utils, "fetch_url_async", fetch)
+    return fetch
+
+
+@pytest.mark.parametrize(
+    ("ticker", "symbol"),
+    [("fpt", "FPT"), (" HNX:Fpt ", "FPT"), ("ABC.Z.VN", "ABC.Z")],
+)
+def test_get_history_maps_each_daily_bar_to_a_quote(
+    ticker: str,
+    symbol: str,
+    quote_now: datetime,
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+    result = asyncio.run(_dnse.get_history(ticker))
+
+    assert result == [
+        StockQuote(
+            timestamp=datetime.fromtimestamp(
+                end - 2 * 86400, tz=_dnse._MARKET_TIMEZONE
+            ),
+            exchange="HOSE",
+            symbol=symbol,
+            market_price=44_700.0,
+            open=44_000.0,
+            high=44_900.0,
+            low=43_900.0,
+            volume=123,
+            close=44_700.0,
+        ),
+        StockQuote(
+            timestamp=datetime.fromtimestamp(end - 86400, tz=_dnse._MARKET_TIMEZONE),
+            exchange="HOSE",
+            symbol=symbol,
+            market_price=45_600.0,
+            open=45_000.0,
+            high=46_000.0,
+            low=44_900.0,
+            volume=456,
+            close=45_600.0,
+        ),
+    ]
+    history_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/stock"
+        f"?symbol={symbol}&resolution=1D&from={end - 30 * 86400}&to={end}"
+    )
+    quote_profile.assert_awaited_once_with(symbol)
+
+
+@pytest.mark.parametrize(
+    ("num_days", "expected_days"), [(0, 30), (-7, 30), (1, 1), (7, 7)]
+)
+def test_get_history_uses_the_requested_midnight_bounded_window(
+    num_days: int,
+    expected_days: int,
+    quote_now: datetime,
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=200,
+        content=json.dumps({field: [] for field in ("t", "o", "h", "l", "c", "v")}),
+    )
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+    assert asyncio.run(_dnse.get_history("FPT", num_days)) == []
+    history_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/stock"
+        f"?symbol=FPT&resolution=1D&from={end - expected_days * 86400}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["t", "o", "h", "l", "c", "v"])
+def test_get_history_returns_none_when_a_required_response_field_is_missing(
+    field: str,
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_payload.pop(field)
+    history_transport.return_value = HttpResponse(
+        status=200, content=json.dumps(history_payload)
+    )
+
+    assert asyncio.run(_dnse.get_history("UNKNOWN")) is None
+    history_transport.assert_awaited_once()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [
+        (404, "Not found"),
+        (200, []),
+        (503, {"message": "Service unavailable"}),
+        (200, {field: None for field in ("t", "o", "h", "l", "c", "v")}),
+    ],
+)
+def test_get_history_returns_none_for_unavailable_symbols(
+    status: int,
+    payload: object,
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=status,
+        content=payload if isinstance(payload, str) else json.dumps(payload),
+    )
+
+    assert asyncio.run(_dnse.get_history("UNKNOWN")) is None
+    history_transport.assert_awaited_once()
+    quote_profile.assert_not_awaited()
+
+
+def test_get_history_preserves_each_null_or_zero_close(
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_payload["c"] = [None, 0.0]
+    history_transport.return_value = HttpResponse(
+        status=200, content=json.dumps(history_payload)
+    )
+
+    result = asyncio.run(_dnse.get_history("FPT"))
+
+    assert result is not None
+    assert [quote.close for quote in result] == [None, 0.0]
+    assert [quote.market_price for quote in result] == [44_000.0, 0.0]
+    assert [quote.open for quote in result] == [44_000.0, 45_000.0]
+    quote_profile.assert_awaited_once_with("FPT")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("v", [123]),
+        ("h", None),
+        ("t", [True, 1]),
+        ("t", [1e300, 1]),
+        ("o", [44.0, 1e308]),
+        ("l", [43.9, float("nan")]),
+        ("v", [1.5, 456]),
+    ],
+)
+def test_get_history_rejects_malformed_daily_bars_before_profile_lookup(
+    field: str,
+    value: object,
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_payload[field] = value
+    history_transport.return_value = HttpResponse(
+        status=200, content=json.dumps(history_payload)
+    )
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_history("FPT"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("ticker", "num_days", "error_type"),
+    [
+        (None, 30, TypeError),
+        ("HOSE:FPT.VN", 30, ValueError),
+        ("FPT", True, TypeError),
+        ("FPT", 1.5, TypeError),
+    ],
+)
+def test_get_history_rejects_invalid_inputs_before_fetching(
+    ticker: object,
+    num_days: object,
+    error_type: type[Exception],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_history(ticker, num_days))  # type: ignore[arg-type]
+    history_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "error_type"),
+    [(503, "Failure", RuntimeError), (200, "{invalid", json.JSONDecodeError)],
+)
+def test_get_history_propagates_http_and_json_errors(
+    status: int,
+    content: str,
+    error_type: type[Exception],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(status=status, content=content)
+
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_history("FPT"))
+    quote_profile.assert_not_awaited()
+
+
+def test_get_history_rejects_http_errors_with_quote_fields(
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=503, content=json.dumps(history_payload)
+    )
+
+    with pytest.raises(RuntimeError, match="DNSE history"):
+        asyncio.run(_dnse.get_history("FPT"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        URLError("Connection failed"),
+        TimeoutError("Timed out"),
+        asyncio.CancelledError(),
+    ],
+)
+def test_get_history_propagates_transport_failures_and_cancellation(
+    error: BaseException,
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_history("FPT"))
+    assert raised.value is error
+    quote_profile.assert_not_awaited()
+
+
+def test_get_history_returns_none_without_a_listing_profile(
+    history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    quote_profile.return_value = None
+
+    assert asyncio.run(_dnse.get_history("FPT")) is None
+    history_transport.assert_awaited_once()
+    quote_profile.assert_awaited_once_with("FPT")
+
+
+def test_get_history_propagates_listing_lookup_failures(
+    history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    error = TimeoutError("Listing lookup timed out")
+    quote_profile.side_effect = error
+
+    with pytest.raises(TimeoutError) as raised:
+        asyncio.run(_dnse.get_history("FPT"))
+    assert raised.value is error
+    history_transport.assert_awaited_once()

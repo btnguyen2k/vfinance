@@ -25,7 +25,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "import vfinance.stocks as stocks; "
             "from vfinance._dnse import get_quote; "
             "from vfinance.models import StockQuote, SymbolInfo; "
-            "from vfinance.stocks import get_info, get_quote; "
+            "from vfinance.stocks import get_info, get_quote, get_history; "
             "from vfinance._utils import fetch_url_async; "
             "from vfinance.utils import normalize_ticker; "
             "assert all(getattr(cache, name).__module__ == 'vfinance._cache' "

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import _utils, models, utils
 
-__all__ = ["get_info", "get_quote"]
+__all__ = ["get_info", "get_quote", "get_history"]
 
 _BASE_URL = "https://api.dnse.com.vn/"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
@@ -244,3 +244,117 @@ def _get_quote_price(value: object, field: str) -> float:
     if not math.isfinite(price):
         raise ValueError(f"DNSE quote price {field!r} is out of range")
     return price
+
+
+async def get_history(
+    ticker: str, num_days: int = 30
+) -> list[models.StockQuote] | None:
+    """Retrieve daily VN stock quotes from DNSE/Entrade for a recent period.
+
+    Args:
+        ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
+            HOSE:FPT, or FPT.VN. Case and surrounding whitespace are ignored.
+            CODE may contain single dots between nonempty ASCII alphanumeric
+            parts, such as ABC.Z, but must not end with .VN. Exchange prefixes
+            contain only ASCII letters and cannot be combined with .VN.
+        num_days (int): Number of calendar days to request before today's
+            midnight in Asia/Ho_Chi_Minh. Defaults to 30; non-positive integers
+            also use 30.
+
+    Returns:
+        list[vfinance.models.StockQuote] | None: One quote per returned daily
+            bar, in response order, with an Asia/Ho_Chi_Minh timestamp, the
+            reported uppercase listing exchange, VND prices, and whole-unit
+            volume. Each close supplies market_price; a null close remains
+            None and uses that day's opening price for market_price.
+            Returns an empty list for empty history. Returns None for HTTP 404,
+            an error response without all six quote fields, all-null arrays,
+            or an unavailable listing profile.
+
+    Raises:
+        TypeError: ticker is not a string or num_days is not an integer.
+        RuntimeError: The HTTP lookup fails, other than HTTP 404 or an error
+            response without the required quote fields.
+        json.JSONDecodeError: A successful HTTP response is not valid JSON.
+        ValueError: ticker is empty or malformed, history arrays are inconsistent,
+            a timestamp, price, volume, or listing field is invalid, or the
+            HTTP content encoding is unsupported.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if isinstance(num_days, bool) or not isinstance(num_days, int):
+        raise TypeError("num_days must be an integer")
+    if num_days <= 0:
+        num_days = 30
+    symbol = utils.normalize_ticker(ticker)
+    today = datetime.now(_MARKET_TIMEZONE).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    end = int(today.timestamp())
+    start = end - num_days * _SECONDS_PER_DAY
+    response = await _utils.fetch_url_async(
+        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock"
+        f"?symbol={symbol}&resolution=1D&from={start}&to={end}"
+    )
+    if response.status == 404:
+        return None
+    try:
+        payload = json.loads(response.content)
+    except json.JSONDecodeError:
+        if not response.is_successful():
+            raise RuntimeError(
+                f"DNSE history lookup returned HTTP {response.status}"
+            ) from None
+        raise
+    fields = ("t", "o", "h", "l", "c", "v")
+    if not isinstance(payload, dict) or any(field not in payload for field in fields):
+        return None
+    if not response.is_successful():
+        raise RuntimeError(f"DNSE history lookup returned HTTP {response.status}")
+
+    columns = [payload[field] for field in fields]
+    if all(column is None for column in columns):
+        return None
+    if any(not isinstance(column, list) for column in columns):
+        raise ValueError("DNSE history fields must be arrays")
+    if any(len(column) != len(columns[0]) for column in columns):
+        raise ValueError("DNSE history arrays must have matching lengths")
+    if not columns[0]:
+        return []
+
+    history_data = []
+    for timestamp, opening, high, low, closing, volume in zip(*columns, strict=True):
+        timestamp = _get_quote_number(timestamp, "t")
+        try:
+            quote_time = datetime.fromtimestamp(timestamp, tz=_MARKET_TIMEZONE)
+        except (OverflowError, OSError) as error:
+            raise ValueError("DNSE history timestamp is out of range") from error
+        open_price = _get_quote_price(opening, "o")
+        close = _get_quote_price(closing, "c") if closing is not None else None
+        volume = _get_quote_number(volume, "v")
+        if volume != int(volume):
+            raise ValueError("DNSE history volume must use whole traded units")
+        history_data.append(
+            {
+                "timestamp": quote_time,
+                "market_price": close if close is not None else open_price,
+                "open": open_price,
+                "high": _get_quote_price(high, "h"),
+                "low": _get_quote_price(low, "l"),
+                "volume": int(volume),
+                "close": close,
+            }
+        )
+
+    info = await get_info(symbol)
+    if info is None:
+        return None
+    return [
+        models.StockQuote(exchange=info.exchange, symbol=symbol, **data)
+        for data in history_data
+    ]
