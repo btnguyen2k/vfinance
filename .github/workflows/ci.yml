@@ -15,25 +15,6 @@ on:
         required: false
         type: string
         default: ''
-      build-only:
-        description: 'Run distribution build and wheel tests without the test matrix or release preview.'
-        required: false
-        type: boolean
-        default: false
-      distribution-artifact-name:
-        description: 'Upload tested release distributions under this artifact name when nonempty.'
-        required: false
-        type: string
-        default: ''
-      expected-version:
-        description: 'Expected package version; required when uploading release distributions.'
-        required: false
-        type: string
-        default: ''
-    outputs:
-      distribution-artifact-id:
-        description: 'Immutable artifact ID for the tested release distributions.'
-        value: ${{ jobs.Build.outputs.artifact-id }}
 
   # Allow manually trigger
   workflow_dispatch:
@@ -46,7 +27,6 @@ permissions:
 
 jobs:
   Test:
-    if: ${{ !inputs.build-only }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -81,19 +61,16 @@ jobs:
   Build:
     name: Build and test distributions
     runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.distributions.outputs.artifact-id }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.target-sha || github.sha }}
-          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         name: Set up uv
         with:
           python-version: '3.12'
-          enable-cache: ${{ !inputs.build-only }}
+          enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Install Python
         run: uv python install 3.12
@@ -109,93 +86,9 @@ jobs:
         run: |
           uv pip install --python .venv/bin/python --no-index --reinstall --no-deps dist/*.whl
           uv run --no-sync pytest
-      - name: Verify release distributions and record provenance
-        if: inputs.distribution-artifact-name != ''
-        env:
-          TARGET_SHA: ${{ inputs.target-sha || github.sha }}
-          EXPECTED_VERSION: ${{ inputs.expected-version }}
-        run: |
-          uv run --no-sync python - <<'PY'
-          import hashlib
-          import json
-          import os
-          import re
-          import subprocess
-          import tarfile
-          import tomllib
-          import zipfile
-          from email.parser import BytesParser
-          from pathlib import Path
-
-          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-          if sha != os.environ["TARGET_SHA"]:
-              raise RuntimeError("Distribution checkout does not match the release commit")
-          subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
-          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
-          version = os.environ["EXPECTED_VERSION"]
-          if not version or project["version"] != version:
-              raise RuntimeError("Project version does not match the prepared release")
-          name = re.sub(r"[-_.]+", "-", project["name"]).lower()
-          wheels = list(Path("dist").glob("*.whl"))
-          sdists = list(Path("dist").glob("*.tar.gz"))
-          if len(wheels) != 1 or len(sdists) != 1:
-              raise RuntimeError("Expected exactly one wheel and one source distribution")
-
-          for file in wheels + sdists:
-              if file.suffix == ".whl":
-                  with zipfile.ZipFile(file) as archive:
-                      entries = [
-                          entry
-                          for entry in archive.namelist()
-                          if entry.endswith(".dist-info/METADATA")
-                      ]
-                      if len(entries) != 1:
-                          raise RuntimeError("Wheel must contain one package metadata file")
-                      metadata = BytesParser().parsebytes(archive.read(entries[0]))
-              else:
-                  with tarfile.open(file, "r:gz") as archive:
-                      entries = [
-                          entry
-                          for entry in archive.getmembers()
-                          if entry.name.endswith("/PKG-INFO") and entry.name.count("/") == 1
-                      ]
-                      if len(entries) != 1:
-                          raise RuntimeError("Source distribution must contain package metadata")
-                      stream = archive.extractfile(entries[0])
-                      if stream is None:
-                          raise RuntimeError("Source distribution metadata is not a file")
-                      with stream:
-                          metadata = BytesParser().parsebytes(stream.read())
-              if (
-                  re.sub(r"[-_.]+", "-", metadata["Name"]).lower() != name
-                  or metadata["Version"] != version
-              ):
-                  raise RuntimeError(f"Unexpected package metadata in {file.name}")
-
-          manifest = {
-              "sha": sha,
-              "name": project["name"],
-              "version": version,
-              "files": {
-                  file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-                  for file in wheels + sdists
-              },
-          }
-          Path("dist/release-manifest.json").write_text(
-              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-          )
-          PY
-      - name: Upload tested release distributions
-        if: inputs.distribution-artifact-name != ''
-        id: distributions
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ inputs.distribution-artifact-name }}
-          path: dist/
-          if-no-files-found: error
 
   ReleaseDryRun:
-    if: github.event_name == 'push' && !inputs.build-only
+    if: github.event_name == 'push'
     needs: [Test, Build]
     runs-on: ubuntu-latest
     outputs:
