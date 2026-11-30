@@ -140,7 +140,7 @@ asyncio.run(main())
 
 ### Data coverage
 
-vfinance covers stocks traded on Vietnam's **HOSE**, **HNX**, and **UPCOM**
+`vfinance` covers stocks traded on Vietnam's **HOSE**, **HNX**, and **UPCOM**
 markets.
 
 ### Limitations
@@ -154,7 +154,7 @@ markets.
 
 ### Disclaimer
 
-Data is provided **"as is"**. vfinance and its maintainers make no guarantees
+Data is provided **"as is"**. `vfinance` and its maintainers make no guarantees
 about its quality, accuracy, completeness, or timeliness, and accept no
 responsibility for the quality or correctness of the data. Verify data
 independently before relying on it.

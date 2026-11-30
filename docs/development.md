@@ -483,6 +483,70 @@ Both upload commands use the artifacts in `dist`. TestPyPI is an explicit index:
 it is not used to resolve project dependencies. Never commit tokens or store them
 in `pyproject.toml` or `uv.lock`.
 
-Publishing is manual; the current CI does not upload releases. Future release
-automation can use [Trusted Publishing](https://docs.astral.sh/uv/guides/publish/#publishing-your-package)
-instead of storing API tokens.
+### Automated releases
+
+[The release workflow](../.github/workflows/release.yaml) runs when a PR from
+another branch **in this repository** into `release` is closed **and merged**.
+Closing an unmerged PR or merging a PR directly from a fork does not publish.
+Use same-repository release PRs, such as `dev` -> `release`; GitHub gives fork
+PR workflows a read-only token that cannot push release metadata.
+The workflow:
+
+1. Pins the merged PR's commit SHA and calls the reusable CI workflow for the
+   full test matrix and distribution checks.
+2. Runs semantic release in dry-run mode to calculate the version and notes.
+   It updates the changelog and marked Markdown versions, runs
+   `uv version "$VERSION" --no-sync` to update `pyproject.toml` and `uv.lock`,
+   and commits the metadata to `release`, producing commit **C**.
+3. Rechecks the release plan at C, then calls CI's distribution-only path to
+   build and test the wheel and source distribution from C. Their package
+   metadata, source SHA, and SHA-256 checksums are recorded in an immutable
+   workflow artifact. The pre-version-update CI distributions are not published.
+4. Creates the GitHub release at C, then publishes those exact distributions to
+   PyPI through OIDC in the `pypi` environment. The publishing job does not check
+   out or build repository code and is the only job with `id-token: write`.
+5. Creates or updates the open `release` -> `main` PR after PyPI publication
+   succeeds. This PR follows the current `release` branch, which may advance
+   beyond C; the published tag and distributions remain pinned to C. If the
+   branch was already merged into `main`, no duplicate PR is created.
+
+The workflow refuses to prepare metadata if `release` advanced beyond the
+original tested SHA before the metadata push. It does not force-push.
+Release messages and an optional `#!VERSION` directive can be supplied in
+`.semrelease/this_release`. Their original messages are retained as workflow
+outputs for the release action; the file is cleared in C, so no later cleanup
+commit can discard newly added release messages. Missing or comment-only
+metadata keeps the action's commit-history fallback.
+
+Document updates are opt-in. Use paired `vfinance-version` HTML comments around
+a project version label for repeatable updates. For example, place
+&lt;!-- vfinance-version --&gt;v0.1.0&lt;!-- /vfinance-version --&gt; in the
+Markdown source. The legacy &lt;&lt;VERSION&gt;&gt; placeholder is also replaced
+once. All tracked Markdown files are considered, including nested documents;
+historical changelog sections and unrelated dependency or agent versions are
+not rewritten. No visible version labels are added automatically.
+
+Before the first automated publication:
+
+1. Create the GitHub environment **`pypi`**, preferably with required reviewers
+   and a deployment policy restricted to `release`.
+2. Configure a PyPI [Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)
+   with owner **`btnguyen2k`**, repository **`vfinance`**, workflow filename
+   **`release.yaml`**, and environment **`pypi`**. If the PyPI project does not
+   exist, configure a [pending publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+   for project name **`vfinance`** instead. A pending publisher does not reserve
+   the name before its first upload.
+3. Allow the workflow's `GITHUB_TOKEN` to push metadata commits to `release`
+   under the repository's branch protection rules, and enable **Allow GitHub
+   Actions to create and approve pull requests** in the Actions settings.
+
+No PyPI API token is needed for automated releases. A PR created with
+`GITHUB_TOKEN` does not automatically trigger PR CI; handle those checks
+separately if `main` requires them.
+
+After a partial failure, inspect the released SHA and rerun **failed jobs**
+rather than the entire workflow against the old source SHA. The release job
+can reuse an existing GitHub release only if its tag still points to C and its
+notes match the prepared notes. uv skips already-uploaded files only when their
+contents match, allowing a partial PyPI upload to resume with the retained
+artifact. Neither GitHub releases nor PyPI uploads are automatically rolled back.

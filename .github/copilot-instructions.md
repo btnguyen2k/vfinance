@@ -35,6 +35,14 @@ then runs `uv run --no-sync pytest`. Preserve `--no-sync` for this check:
 ordinary `uv run` can replace the wheel with the editable source installation.
 Keep source coverage in the source-test command, not the wheel check.
 
+Release automation first runs full CI at the merged source SHA, then updates
+metadata with `uv version "$VERSION" --no-sync` and commits `pyproject.toml`,
+`uv.lock`, the changelog, marked documents, and consumed release messages as C.
+Build and test release distributions again at C; never publish the original
+pre-version-update distributions. Only the isolated PyPI publishing job gets
+OIDC permission. The merge-back PR uses the current `release` branch, not a
+snapshot of C, and may include later commits.
+
 ## Architecture
 
 - vfinance is a typed, `src`-layout library for Vietnam stock-market data.
@@ -207,5 +215,6 @@ Keep source coverage in the source-test command, not the wheel check.
 - For commit-message requests, follow the installed
   [Angular-style agent](agents/angular-style-commit-message-generator.agent.md).
   CI's `ReleaseDryRun` uses `action-semrelease`; its normal-mode rules treat
-  `refactor` as minor-release-significant. The workflow previews releases rather
-  than publishing distributions.
+  `refactor` as minor-release-significant. CI only previews releases;
+  `release.yaml` publishes GitHub releases and PyPI distributions after merged
+  same-repository PRs into `release`.
