@@ -37,11 +37,15 @@ Keep source coverage in the source-test command, not the wheel check.
 
 Release automation first runs full CI at the merged source SHA, then updates
 metadata with `uv version "$VERSION" --no-sync` and commits `pyproject.toml`,
-`uv.lock`, the changelog, marked documents, and consumed release messages as C.
-Build and test release distributions again at C; never publish the original
-pre-version-update distributions. Only the isolated PyPI publishing job gets
-OIDC permission. The merge-back PR uses the current `release` branch, not a
-snapshot of C, and may include later commits.
+`uv.lock`, the changelog, and consumed release messages as C. Other Markdown
+versions are left unchanged. Use the dry-run action's `releaseNotes` output for
+the changelog and release publication, not raw release-message parsing.
+Create the GitHub release at C, then check out C
+and build and publish with uv; do not rerun CI or publish the original
+pre-version-update distributions. Only the build-and-publish job gets OIDC
+permission. The merge-back PR uses the current `release` branch, not a snapshot
+of C, and may include later commits. Create or reuse it after the GitHub release
+succeeds, without waiting for PyPI publication.
 
 ## Architecture
 
