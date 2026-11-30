@@ -1,0 +1,168 @@
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Actions Status](https://github.com/btnguyen2k/vfinance/workflows/ci/badge.svg)](https://github.com/btnguyen2k/vfinance/actions)
+[![Release](https://img.shields.io/github/release/btnguyen2k/vfinance.svg?style=flat-square)](RELEASE-NOTES.md)
+
+Fetch Vietnam stock market data from public sources.
+
+## Core features
+
+| Feature                | Business impact                                                                               |
+|------------------------|-----------------------------------------------------------------------------------------------|
+| **Symbol information** | Research stocks and ETFs with profiles, exchanges, instrument types, indices, and industries. |
+| **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
+| **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
+
+## Usage
+
+Stock lookups are asynchronous. Tickers can be written as `BID`, `HOSE:BID`, or
+`BID.VN`; case and surrounding whitespace are ignored.
+
+By default, missing data and stock lookup failures return `None`. To receive
+lookup exceptions instead, pass `raise_on_error=True`.
+
+### Research a company's profile
+
+Use `stocks.get_info` to retrieve the company name, listing exchange, and
+available industry classifications.
+
+```python
+import asyncio
+
+from vfinance import stocks
+
+
+async def main() -> None:
+    info = await stocks.get_info("HOSE:BID")
+    if info is None:
+        print("Company profile is unavailable.")
+    else:
+        print(f"{info.symbol} ({info.exchange}): {info.name}")
+        if info.industry is not None:
+            print(f"Industry: {info.industry}")
+
+
+asyncio.run(main())
+```
+
+### View the latest available quote
+
+Use `stocks.get_quote` to view the latest available market price, OHLC prices,
+and traded volume.
+
+```python
+import asyncio
+
+from vfinance import stocks
+
+
+async def main() -> None:
+    quote = await stocks.get_quote("BID")
+    if quote is None:
+        print("Quote is unavailable.")
+    else:
+        print(f"Market price: {quote.market_price:,.0f} VND")
+        print(f"As of: {quote.timestamp_str}")
+        print("OHLC:", quote.open, quote.high, quote.low, quote.close)
+        print(f"Volume: {quote.volume:,} traded units")
+
+
+asyncio.run(main())
+```
+
+Prices are in VND per traded unit; volume counts traded units. A closing price can
+be `None` if it has not been finalized.
+
+### Analyze daily price history
+
+Use `stocks.get_history` to retrieve daily quotes for a calendar-day window.
+
+```python
+import asyncio
+
+from vfinance import stocks
+
+
+async def main() -> None:
+    history = await stocks.get_history("BID.VN", num_days=30)
+    if history is None:
+        print("History is unavailable.")
+    elif not history:
+        print("No daily quotes in this period.")
+    else:
+        for day in history:
+            print(day.timestamp.date(), day.close, day.volume)
+
+
+asyncio.run(main())
+```
+
+History is ordered oldest to newest and covers calendar days, not a fixed number
+of trading sessions. The default window is 30 days, ending before today's
+midnight in Asia/Ho_Chi_Minh; requests are limited to the last five years. A
+successful lookup with no quotes in the selected period returns `[]`.
+
+### Keep ticker identifiers consistent across datasets
+
+Use `utils.normalize_ticker` to turn supported ticker formats into a consistent
+bare symbol.
+
+```python
+from vfinance.utils import normalize_ticker
+
+print(normalize_ticker("BID"))
+print(normalize_ticker("HOSE:BID"))
+print(normalize_ticker("BID.VN"))
+```
+
+Each call returns `BID`.
+
+### Export results as JSON
+
+Profiles and quotes can be exported as JSON, including ISO-formatted timestamps
+for quotes. For example, export BID's latest available quote:
+
+```python
+import asyncio
+
+from vfinance import stocks
+
+
+async def main() -> None:
+    quote = await stocks.get_quote("BID")
+    if quote is not None:
+        print(quote.model_dump_json(indent=2))
+
+
+asyncio.run(main())
+```
+
+## Data Coverage, Limitations and Disclaimer
+
+### Data coverage
+
+`vfinance` covers stocks traded on Vietnam's **HOSE**, **HNX**, and **UPCOM**
+markets.
+
+### Limitations
+
+- Data is fetched from public sources/APIs, and availability depends on those
+  providers.
+- Results are cached for a limited period to reduce repeated requests and help
+  avoid overloading public sources/APIs.
+- Quotes are not guaranteed to be real-time and may be delayed. Their freshness
+  depends on the underlying sources and their update frequency.
+
+### Disclaimer
+
+Data is provided **"as is"**. `vfinance` and its maintainers make no guarantees
+about its quality, accuracy, completeness, or timeliness, and accept no
+responsibility for the quality or correctness of the data. Verify data
+independently before relying on it.
+
+## License
+
+This package is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
+
+## Contributing & Support
+
+Feel free to create [pull requests](https://github.com/btnguyen2k/vfinance/compare/contrib_wait_to_merge...) or [issues](https://github.com/btnguyen2k/vfinance/issues) to report bugs or suggest new features.
