@@ -11,11 +11,12 @@ Fetch Vietnam stock market data from public sources.
 | **Symbol information** | Research stocks and ETFs with profiles, exchanges, instrument types, indices, and industries. |
 | **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
+| **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                      |
 
 ## Usage
 
-Stock lookups are asynchronous. Tickers can be written as `BID`, `HOSE:BID`, or
-`BID.VN`; case and surrounding whitespace are ignored.
+Stock and index lookups are asynchronous. Stock tickers can be written as `BID`,
+`HOSE:BID`, or `BID.VN`; case and surrounding whitespace are ignored.
 
 By default, missing data and stock lookup failures return `None`. To receive
 lookup exceptions instead, pass `raise_on_error=True`.
@@ -100,6 +101,34 @@ History is ordered oldest to newest and covers calendar days, not a fixed number
 of trading sessions. The default window is 30 days, ending before today's
 midnight in Asia/Ho_Chi_Minh; requests are limited to the last five years. A
 successful lookup with no quotes in the selected period returns `[]`.
+
+### Find an index's members
+
+Use `indices.get_index_members` to retrieve symbols in `VN30`, `VN100`, `HNX30`,
+or `VNIndex`, or explore the exchange-wide `HOSE`, `HNX`, and `UPCOM` lists.
+Index codes ignore case and surrounding whitespace.
+
+```python
+import asyncio
+
+from vfinance import indices
+
+
+async def main() -> None:
+    members = await indices.get_index_members("VN30")
+    if not members:
+        print("Index membership is unavailable.")
+    else:
+        print("VN30 members:", ", ".join(members))
+        print("BID is in VN30:", "BID" in members)
+
+
+asyncio.run(main())
+```
+
+Unsupported codes, unavailable member lists, and unexpected failures return `[]`.
+Pass `raise_on_error=True` to re-raise unexpected exceptions. Exchange-wide lists
+may include other listed instruments, not only stocks.
 
 ### Keep ticker identifiers consistent across datasets
 

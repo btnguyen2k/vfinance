@@ -1008,3 +1008,86 @@ def test_get_history_propagates_listing_lookup_failures(
         asyncio.run(_dnse.get_history("FPT"))
     assert raised.value is error
     history_transport.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("index_code", "query_code"),
+    [
+        (" vn30 ", "VN30"),
+        ("vn100", "VN100"),
+        ("hNx30", "HNX30"),
+        ("hose", "HOSE"),
+        ("hnx", "HNX"),
+        ("upcom", "UPCOM"),
+        ("VNIndex", "VNINDEX"),
+    ],
+)
+def test_get_index_members_reads_symbols_in_response_order(
+    index_code: str, query_code: str, transport: AsyncMock
+) -> None:
+    transport.return_value = HttpResponse(
+        status=200, content=json.dumps({"symbols": ["BID", "ACB"], "total": 2})
+    )
+
+    assert asyncio.run(_dnse.get_index_members(index_code)) == ["BID", "ACB"]
+    transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/symbols?type={query_code}"
+    )
+
+
+@pytest.mark.parametrize("index_code", ["VN50", "VN30.VN", "", None, 30])
+def test_get_index_members_rejects_unsupported_input_before_fetching(
+    index_code: object, transport: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_index_members(index_code)) == []  # type: ignore[arg-type]
+    transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [
+        (404, "Not found"),
+        (503, '{"symbols":["BID"]}'),
+        (200, "{invalid"),
+        (200, "[]"),
+        (200, "{}"),
+        (200, '{"symbols":null}'),
+        (200, '{"symbols":"BID"}'),
+        (200, '{"symbols":["BID",null]}'),
+        (200, '{"symbols":["BID"," "]}'),
+        (200, '{"symbols":[]}'),
+    ],
+)
+def test_get_index_members_returns_empty_for_unavailable_or_invalid_responses(
+    status: int, content: str, transport: AsyncMock
+) -> None:
+    transport.return_value = HttpResponse(status=status, content=content)
+
+    assert asyncio.run(_dnse.get_index_members("VN30")) == []
+    transport.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        URLError("Connection failed"),
+        TimeoutError("Request timed out"),
+        ValueError("Unsupported content encoding"),
+    ],
+)
+def test_get_index_members_returns_empty_for_fetch_errors(
+    error: Exception, transport: AsyncMock
+) -> None:
+    transport.side_effect = error
+
+    assert asyncio.run(_dnse.get_index_members("VN30")) == []
+    transport.assert_awaited_once()
+
+
+def test_get_index_members_propagates_cancellation(transport: AsyncMock) -> None:
+    error = asyncio.CancelledError()
+    transport.side_effect = error
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(_dnse.get_index_members("VN30"))
+    assert raised.value is error

@@ -1,4 +1,4 @@
-"""Private module to fetch VN stock market data from DNSE/Entrade"""
+"""Private module to fetch VN stock market data from DNSE/Entrade API"""
 
 import json
 import math
@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import _utils, models, utils
 
-__all__ = ["get_info", "get_quote", "get_history"]
+__all__ = ["get_info", "get_quote", "get_history", "get_index_members"]
 
 _BASE_URL = "https://api.dnse.com.vn/"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
@@ -14,7 +14,7 @@ _SECONDS_PER_DAY = 24 * 60 * 60
 
 
 async def get_info(ticker: str) -> models.SymbolInfo | None:
-    """Retrieve a VN stock symbol profile from DNSE/Entrade.
+    """Retrieve a VN stock symbol profile from DNSE/Entrade API.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -99,7 +99,7 @@ def _get_text(entry: dict[str, object], field: str) -> str | None:
 
 
 async def get_quote(ticker: str) -> models.StockQuote | None:
-    """Retrieve a VN stock symbol quote from DNSE/Entrade.
+    """Retrieve a VN stock symbol quote from DNSE/Entrade API.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -249,7 +249,7 @@ def _get_quote_price(value: object, field: str) -> float:
 async def get_history(
     ticker: str, num_days: int = 30
 ) -> list[models.StockQuote] | None:
-    """Retrieve daily VN stock quotes from DNSE/Entrade for a recent period.
+    """Retrieve daily VN stock quotes from DNSE/Entrade API for a recent period.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -358,3 +358,44 @@ async def get_history(
         models.StockQuote(exchange=info.exchange, symbol=symbol, **data)
         for data in history_data
     ]
+
+
+async def get_index_members(index_code: str) -> list[str]:
+    """Retrieve member symbols for a supported VN index or exchange.
+
+    Args:
+        index_code (str): VN30, VN100, HNX30, HOSE, HNX, UPCOM, or VNIndex.
+            Case and surrounding whitespace are ignored.
+
+    Returns:
+        list[str]: Member symbols in response order. Returns an empty list for
+            unsupported codes, non-string input, empty membership, HTTP errors,
+            request or decoding failures, or an invalid symbols list.
+
+    Raises:
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(index_code, str):
+        return []
+    index_code = index_code.strip().upper()
+    if index_code not in {"VN30", "VN100", "HNX30", "HOSE", "HNX", "UPCOM", "VNINDEX"}:
+        return []
+
+    try:
+        response = await _utils.fetch_url_async(
+            f"{_BASE_URL.rstrip('/')}/chart-api/symbols?type={index_code}"
+        )
+        if not response.is_successful():
+            return []
+        payload = json.loads(response.content)
+    except Exception:
+        return []
+
+    if not isinstance(payload, dict):
+        return []
+    symbols = payload.get("symbols")
+    if not isinstance(symbols, list) or any(
+        not isinstance(symbol, str) or not symbol.strip() for symbol in symbols
+    ):
+        return []
+    return symbols

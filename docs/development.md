@@ -18,8 +18,9 @@ vfinance
 |   `-- vfinance
 |       |-- __init__.py     # Package entry point and version
 |       |-- _cache.py       # Private LRU domains and per-entry TTL
-|       |-- _dnse.py        # Private DNSE/Entrade profiles, quotes, and history
+|       |-- _dnse.py        # Private DNSE/Entrade data adapter
 |       |-- _utils.py       # Private async HTTP utilities
+|       |-- indices.py      # Public index and exchange membership
 |       |-- models.py       # Shared business data models
 |       |-- stocks.py       # Public symbol information, quote, and history APIs
 |       |-- utils.py        # Public ticker normalization
@@ -27,6 +28,7 @@ vfinance
 |-- tests
 |   |-- test_cache.py       # Domain lifecycle, LRU behavior, and TTL
 |   |-- test_dnse.py        # Symbol JSON parsing and fetching
+|   |-- test_indices.py     # Public membership delegation, caching, and errors
 |   |-- test_package.py     # Installation and package-data smoke tests
 |   |-- test_stocks.py      # Public stock API delegation, caching, and errors
 |   |-- test_ticker_utils.py # Public ticker normalization
@@ -316,6 +318,27 @@ Empty arrays return `[]` without a profile lookup. HTTP 404, missing required
 fields, all-null arrays, or an unavailable listing profile return `None`.
 Other HTTP failures, malformed JSON or daily bars, transport errors, and
 cancellation propagate as in the private quote adapter.
+
+## Index and exchange membership
+
+`vfinance.indices.get_index_members(index_code)` delegates to
+`vfinance._dnse.get_index_members`. Supported codes are `VN30`, `VN100`, `HNX30`,
+`VNIndex`, `HOSE`, `HNX`, and `UPCOM`, ignoring case and surrounding whitespace.
+The adapter requests `/chart-api/symbols?type=<CODE>` and returns the supplied
+symbols in response order without filtering.
+
+Non-empty lists are cached in `INDEX-MEMBERS`, keyed by the stripped uppercase
+index code. `VN30`, `VN100`, and `HNX30` use 604800 seconds (7 days); the other
+supported lists use 86400 seconds (24 hours). Reads do not renew expiry, and
+every public call returns a fresh list to protect cached membership from mutation.
+
+The adapter returns `[]` for unsupported codes, empty membership, and
+transport/HTTP/decoding errors. Empty results are not cached, so failures can be
+retried immediately. Unexpected wrapper errors, including non-string input, are
+logged with the original index code and traceback and return `[]` unless the
+presence-based `raise_on_error` keyword is supplied. Other keywords are ignored,
+and cancellation propagates without failure logging, as in `vfinance.stocks`.
+The option does not turn the adapter's empty results into exceptions.
 
 ## Internal cache
 
