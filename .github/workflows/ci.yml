@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  push:
+    branches: [ '**' ]
+    paths-ignore:
+      - '.github/dependabot.yaml'
+  pull_request:
+    types: [ opened, edited, reopened, synchronize, review_requested ]
+    branches: [ '**' ]
+  workflow_call:
+    inputs:
+      target-sha:
+        description: 'Commit SHA to check out and analyze.'
+        required: false
+        type: string
+        default: ''
+
+  # Allow manually trigger
+  workflow_dispatch:
+
+env:
+  TAG_PREFIX: v
+
+permissions:
+  contents: read
+
+jobs:
+  Test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-26.04-arm, windows-latest]
+        python-version: ['3.12', '3']
+    name: Build and Test with Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target-sha || github.sha }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        name: Set up uv
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install Python
+        run: uv python install ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: uv sync --locked --managed-python
+      - name: Show Python version
+        run: uv run --no-sync python --version
+      - name: Lint
+        run: uv run --locked ruff check .
+      - name: Check formatting
+        run: uv run --locked ruff format --check --diff .
+      - name: Test with coverage
+        run: uv run --locked pytest --cov=src --cov-report=term-missing
+
+  Build:
+    name: Build and test distributions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target-sha || github.sha }}
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        name: Set up uv
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install Python
+        run: uv python install 3.12
+      - name: Install dependencies
+        run: uv sync --locked --managed-python
+      - name: Show Python version
+        run: uv run --no-sync python --version
+      - name: Build wheel and source distribution
+        run: uv build --no-sources
+      - name: Check publishing inputs without uploading
+        run: uv publish --dry-run
+      - name: Install and test the wheel
+        run: |
+          uv pip install --python .venv/bin/python --no-index --reinstall --no-deps dist/*.whl
+          uv run --no-sync pytest
+
+  ReleaseDryRun:
+    if: github.event_name == 'push'
+    needs: [Test, Build]
+    runs-on: ubuntu-latest
+    outputs:
+      RESULT: ${{ steps.release_dry_run.outputs.result }}
+      VERSION: ${{ steps.release_dry_run.outputs.releaseVersion }}
+      RELEASE_NOTES: ${{ steps.release_dry_run.outputs.releaseNotes }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target-sha || github.sha }}
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: Release (dry-run)
+        id: release_dry_run
+        uses: btnguyen2k/action-semrelease@37fe196d36496098bd291e9519c86772ea2e0c0d # v5.1.0
+        with:
+          dry-run: true
+          github-token: ${{ github.token }}
+          branches: ${{ github.ref_name }}
+          tag-prefix: ${{ env.TAG_PREFIX }}

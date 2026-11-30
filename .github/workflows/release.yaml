@@ -1,0 +1,210 @@
+# Automatically release a new version when a PR is merged to branch `release`
+
+name: 'release'
+
+on:
+  pull_request:
+    types: [ closed ]
+    branches: [ release ] # Keep synchronized with env.BRANCH_TO_RELEASE.
+
+concurrency:
+  group: release-publication
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BRANCH_TO_RELEASE: 'release'
+  TAG_PREFIX: 'v'
+  FILE_CHANGELOG: 'RELEASE-NOTES.md'
+
+jobs:
+  CaptureContext:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      TARGET_SHA: ${{ steps.context.outputs.target-sha }}
+    steps:
+      - name: Capture workflow context
+        id: context
+        uses: btnguyen2k/gh-actions/workflow-context@402d4293c057c8931fbb804c3cc18a5d0047fb95 # workflow-context/v0.1.0
+        with:
+          target-sha: ${{ github.event.pull_request.merge_commit_sha }}
+
+  CallCI:
+    needs: [ CaptureContext ]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      target-sha: ${{ needs.CaptureContext.outputs.TARGET_SHA }}
+
+  PrepareRelease:
+    runs-on: ubuntu-latest
+    needs: [ CaptureContext, CallCI ]
+    permissions:
+      contents: write
+    env:
+      SOURCE_SHA: ${{ needs.CaptureContext.outputs.TARGET_SHA }}
+    outputs:
+      VERSION: ${{ steps.release_dry_run.outputs.releaseVersion }}
+      RELEASE_NOTES: ${{ steps.release_dry_run.outputs.releaseNotes }}
+      TARGET_SHA: ${{ steps.metadata.outputs.target-sha }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Release (dry-run)
+        id: release_dry_run
+        uses: btnguyen2k/action-semrelease@37fe196d36496098bd291e9519c86772ea2e0c0d # v5.1.0
+        with:
+          dry-run: true
+          github-token: ${{ github.token }}
+          target-sha: ${{ needs.CaptureContext.outputs.TARGET_SHA }}
+          branches: ${{ env.BRANCH_TO_RELEASE }}
+          tag-prefix: ${{ env.TAG_PREFIX }}
+      - name: Update changelog and release messages
+        uses: actions/github-script@v9
+        env:
+          RESULT: ${{ steps.release_dry_run.outputs.result }}
+          VERSION: ${{ steps.release_dry_run.outputs.releaseVersion }}
+          RELEASE_NOTES: ${{ steps.release_dry_run.outputs.releaseNotes }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const { RESULT, VERSION, RELEASE_NOTES, TAG_PREFIX, FILE_CHANGELOG } = process.env;
+            if (RESULT !== 'SUCCESS' || !VERSION || !RELEASE_NOTES) {
+              throw new Error(`Semantic release did not produce an upcoming release: ${RESULT}.`);
+            }
+            const tag = `${TAG_PREFIX}${VERSION}`;
+
+            let changelog = fs.readFileSync(FILE_CHANGELOG, 'utf8');
+            if (changelog.split(/\r?\n/).some(line => line.startsWith('## ') && line.endsWith(` - ${tag}`))) {
+              throw new Error(`Changelog already contains ${tag}; this version has already been released.`);
+            }
+            if (!changelog.endsWith('\n')) changelog += '\n';
+            const headingEnd = changelog.indexOf('\n');
+            const date = new Date().toISOString().slice(0, 10);
+            fs.writeFileSync(
+              FILE_CHANGELOG,
+              `${changelog.slice(0, headingEnd + 1)}\n## ${date} - ${tag}\n\n${RELEASE_NOTES.trimEnd()}\n${changelog.slice(headingEnd + 1)}`,
+            );
+
+            const messagesFile = '.semrelease/this_release';
+            fs.writeFileSync(
+              messagesFile,
+              `# This file has been cleaned up post-releasing version ${VERSION}.\n`
+                + '# Generate its content quickly using the following command:\n'
+                + '#   git log origin..HEAD | grep "^\\s" > .semrelease/this_release\n',
+            );
+            core.info(`✅ Updated ${FILE_CHANGELOG} and consumed release messages for ${tag}.`);
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: '3.12'
+          enable-cache: false
+      - name: Update package version and commit metadata as C
+        id: metadata
+        env:
+          VERSION: ${{ steps.release_dry_run.outputs.releaseVersion }}
+        run: |
+          set -euo pipefail
+          uv version "$VERSION" --no-sync
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$FILE_CHANGELOG" pyproject.toml uv.lock .semrelease/this_release
+          git commit -m "chore(release): prepare ${TAG_PREFIX}${VERSION}"
+          git push origin "HEAD:refs/heads/${BRANCH_TO_RELEASE}"
+          printf 'target-sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "✅ Prepared ${TAG_PREFIX}${VERSION} at commit $(git rev-parse HEAD)."
+
+  Release:
+    runs-on: ubuntu-latest
+    needs: [ PrepareRelease ]
+    permissions:
+      contents: write
+    steps:
+      - name: Publish release at C
+        id: release
+        uses: btnguyen2k/action-semrelease@37fe196d36496098bd291e9519c86772ea2e0c0d # v5.1.0
+        with:
+          dry-run: false
+          github-token: ${{ github.token }}
+          target-sha: ${{ needs.PrepareRelease.outputs.TARGET_SHA }}
+          version: ${{ needs.PrepareRelease.outputs.VERSION }}
+          change-log: ${{ needs.PrepareRelease.outputs.RELEASE_NOTES }}
+          branches: ${{ env.BRANCH_TO_RELEASE }}
+          tag-prefix: ${{ env.TAG_PREFIX }}
+      - name: Require successful release
+        env:
+          RESULT: ${{ steps.release.outputs.result }}
+        run: |
+          if [[ "$RESULT" != 'SUCCESS' ]]; then
+            echo "❌ GitHub release did not complete: $RESULT."
+            exit 1
+          fi
+
+  PublishPyPI:
+    runs-on: ubuntu-latest
+    needs: [ PrepareRelease, Release ]
+    environment:
+      name: pypi
+      url: https://pypi.org/project/vfinance/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout release commit C
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.PrepareRelease.outputs.TARGET_SHA }}
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: '3.12'
+          enable-cache: false
+      - name: Build wheel and source distribution
+        run: uv build --no-sources
+      - name: Publish to PyPI using OIDC
+        run: >-
+          uv publish --trusted-publishing always
+          --publish-url https://upload.pypi.org/legacy/
+          --check-url https://pypi.org/simple
+          dist/*.whl dist/*.tar.gz
+
+  MergeToMain:
+    runs-on: ubuntu-latest
+    needs: [ PrepareRelease, Release ]
+    permissions:
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.PrepareRelease.outputs.VERSION }}
+      RELEASE_NOTES: ${{ needs.PrepareRelease.outputs.RELEASE_NOTES }}
+    steps:
+      - name: Create or reuse release-to-main PR
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const branch = process.env.BRANCH_TO_RELEASE;
+            const { VERSION, RELEASE_NOTES, TAG_PREFIX } = process.env;
+            const { data: existing } = await github.rest.pulls.list({
+              owner, repo, state: 'open', head: `${owner}:${branch}`, base: 'main',
+            });
+            if (existing.length) {
+              core.info(`ℹ️ Reusing release-to-main PR: ${existing[0].html_url}`);
+              return;
+            }
+            const tag = `${TAG_PREFIX}${VERSION}`;
+            const { data: pr } = await github.rest.pulls.create({
+              owner, repo,
+              title: `Merge to main after releasing ${tag}`,
+              body: `Published [${tag}](https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(tag)}).\n\n${RELEASE_NOTES}`,
+              head: branch,
+              base: 'main',
+            });
+            core.info(`✅ Release-to-main PR: ${pr.html_url}`);
