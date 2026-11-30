@@ -1,6 +1,6 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Actions Status](https://github.com/btnguyen2k/vfinance/workflows/ci/badge.svg)](https://github.com/btnguyen2k/vfinance/actions)
-[![Release](https://img.shields.io/github/release/btnguyen2k/vfinance.svg?style=flat-square)](RELEASE-NOTES.md)
+[![Release](https://img.shields.io/github/release/btnguyen2k/vfinance.svg?style=flat-square)](https://github.com/btnguyen2k/vfinance/blob/main/RELEASE-NOTES.md)
 
 Fetch Vietnam stock market data from public sources.
 
@@ -161,7 +161,7 @@ independently before relying on it.
 
 ## License
 
-This package is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
+This package is licensed under the MIT License - see the [LICENSE.md](https://github.com/btnguyen2k/vfinance/blob/main/LICENSE.md) file for details.
 
 ## Contributing & Support
 
