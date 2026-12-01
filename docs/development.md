@@ -180,8 +180,7 @@ symbols, and requests up to 20 symbols per call. Between batches it asynchronous
 pauses for a uniformly random duration between 0.25 seconds and the positive
 `delay_seconds_between_batch` option (default 0.5 seconds). Boolean, nonnumeric,
 non-finite, and non-positive values use the default. Missing symbols are omitted.
-Results are keyed by bare code unless `return_full_ticker` is supplied, regardless
-of its value; that option uses the reported `EXCHANGE:CODE`, not the input prefix.
+Results are always keyed by normalized uppercase bare ticker codes.
 An HTTP error stops further requests and returns the profiles already collected,
 or `{}` when none have been collected. Network, decoding, and profile validation
 exceptions propagate, as does cancellation.

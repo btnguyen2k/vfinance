@@ -265,21 +265,16 @@ def test_get_info_multi_normalizes_filters_and_deduplicates_tickers(
     transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=BID,ABC.Z,UNKNOWN")
 
 
-@pytest.mark.parametrize("return_full_ticker", [False, None, True])
-def test_get_info_multi_uses_reported_exchange_when_full_ticker_keyword_is_present(
-    return_full_ticker: object, transport: AsyncMock
-) -> None:
-    result = asyncio.run(
-        _dnse.get_info_multi(
-            ["HNX:FPT"],
-            return_full_ticker=return_full_ticker,
-            unrelated=True,
-        )
-    )
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"return_full_ticker": False}, {"return_full_ticker": None}, {"return_full_ticker": True}],
+)
+def test_get_info_multi_always_uses_bare_code_keys(kwargs: dict[str, object], transport: AsyncMock) -> None:
+    result = asyncio.run(_dnse.get_info_multi(["HNX:FPT"], unrelated=True, **kwargs))
 
-    assert set(result) == {"HOSE:FPT"}
-    assert result["HOSE:FPT"].symbol == "FPT"
-    assert result["HOSE:FPT"].exchange == "HOSE"
+    assert set(result) == {"FPT"}
+    assert result["FPT"].symbol == "FPT"
+    assert result["FPT"].exchange == "HOSE"
     transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT")
 
 

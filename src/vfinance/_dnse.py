@@ -93,11 +93,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             including non-strings, are skipped; duplicate normalized symbols
             are requested only once.
         **kwargs (object): Optional lookup preferences. Other keywords are
-            ignored. Supported options:
-            return_full_ticker (object): Supplying this keyword uses uppercase
-                EXCHANGE:CODE keys, regardless of its value. The exchange is
-                the reported listing venue, not the input prefix. Without this
-                keyword, keys are uppercase bare codes.
+            ignored. Supported option:
             delay_seconds_between_batch (int | float): Pause endpoint in
                 seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
                 or non-positive values use 0.5. Before another batch, pause for
@@ -105,11 +101,12 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
                 Positive values below 0.25 are used unchanged.
 
     Returns:
-        dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles,
-            omitting missing symbols. Empty or entirely invalid input returns
-            an empty dict without a request. Requests use batches of at most
-            20 symbols. An HTTP error stops the lookup and returns profiles
-            collected from earlier batches, or an empty dict if none succeeded.
+        dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles keyed
+            by uppercase bare ticker codes, omitting missing symbols. Empty or
+            entirely invalid input returns an empty dict without a request.
+            Requests use batches of at most 20 symbols. An HTTP error stops the
+            lookup and returns profiles collected from earlier batches, or an
+            empty dict if none succeeded.
 
     Raises:
         TypeError: tickers is not a list.
@@ -163,9 +160,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
                 symbol = entry_symbol.upper()
                 if symbol not in batch:
                     continue
-                info = _parse_symbol_info(entry, symbol)
-                key = f"{info.exchange}:{info.symbol}" if "return_full_ticker" in kwargs else info.symbol
-                profiles[key] = info
+                profiles[symbol] = _parse_symbol_info(entry, symbol)
                 fetched += 1
             successful = True
         finally:
