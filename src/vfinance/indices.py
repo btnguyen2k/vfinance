@@ -14,22 +14,34 @@ _MEMBERS_CACHE_TTL = 24 * 60 * 60
 _INDEX_CACHE_TTL = 7 * 24 * 60 * 60
 _SECTOR_CACHE_DOMAIN = "SECTOR-MEMBERS"
 _SECTOR_CACHE_TTL = 7 * 24 * 60 * 60
+_INDEX_EXCHANGES = {
+    "VN30": "HOSE",
+    "VN100": "HOSE",
+    "VNINDEX": "HOSE",
+    "HOSE": "HOSE",
+    "HNX30": "HNX",
+    "HNX": "HNX",
+    "UPCOM": "UPCOM",
+}
 
 
 async def get_index_members(index_code: str, **kwargs: object) -> list[str]:
-    """Retrieve bare ticker codes for members of a VN index or exchange list.
+    """Retrieve ticker symbols for members of a VN index or exchange list.
 
     Args:
         index_code (str): One of VN30, VN100, HNX30, VNIndex, HOSE, HNX, or UPCOM.
             Matching is case-insensitive and ignores surrounding whitespace.
-        **kwargs (object): Optional lookup preferences. Supported option:
+        **kwargs (object): Optional lookup preferences. Supported options:
+            include_exchange_prefix (object): Supplying this keyword returns
+                EXCHANGE:CODE symbols, regardless of its value.
             raise_on_error (object): Supplying this keyword requests re-raising
                 input or lookup exceptions instead of an empty list, regardless
                 of its value. Other keywords are ignored.
 
     Returns:
-        list[str]: A new list of uppercase bare ticker codes, such as
-            ["BID", "CTG"], in their reported order.
+        list[str]: A new list of uppercase ticker symbols in their reported order.
+            Symbols use CODE by default, such as ["BID", "CTG"], or EXCHANGE:CODE
+            when include_exchange_prefix is supplied, such as ["HOSE:BID", "HOSE:CTG"].
             Unsupported codes and unavailable membership return [].
             Non-string input, malformed member tickers, and other failures
             also return [] unless raise_on_error is supplied.
@@ -50,13 +62,17 @@ async def get_index_members(index_code: str, **kwargs: object) -> list[str]:
         key = index_code.strip().upper()
         cached_members: list[str] | None = _cache.get(_MEMBERS_CACHE_DOMAIN, key)
         if cached_members is not None:
-            return list(cached_members)
+            members = cached_members
+        else:
+            members = await _dnse.get_index_members(index_code)
+            members = [utils.normalize_ticker(symbol) for symbol in members]
+            if members:
+                ttl = _INDEX_CACHE_TTL if key in {"VN30", "VN100", "HNX30"} else _MEMBERS_CACHE_TTL
+                _cache.set(_MEMBERS_CACHE_DOMAIN, key, members, ttl=ttl)
 
-        members = await _dnse.get_index_members(index_code)
-        members = [utils.normalize_ticker(symbol) for symbol in members]
-        if members:
-            ttl = _INDEX_CACHE_TTL if key in {"VN30", "VN100", "HNX30"} else _MEMBERS_CACHE_TTL
-            _cache.set(_MEMBERS_CACHE_DOMAIN, key, members, ttl=ttl)
+        if "include_exchange_prefix" in kwargs and members:
+            exchange = _INDEX_EXCHANGES[key]
+            return [f"{exchange}:{symbol}" for symbol in members]
         return list(members)
     except Exception as error:
         _logger.exception(

@@ -112,7 +112,9 @@ successful lookup with no quotes in the selected period returns `[]`.
 Use `indices.get_index_members` to retrieve symbols in `VN30`, `VN100`, `HNX30`,
 or `VNIndex`, or explore the exchange-wide `HOSE`, `HNX`, and `UPCOM` lists.
 Index codes ignore case and surrounding whitespace.
-Returned members are uppercase bare ticker codes, such as `["BID", "CTG"]`.
+Returned members are uppercase bare ticker codes by default, such as
+`["BID", "CTG"]`. Supply `include_exchange_prefix` to return `EXCHANGE:CODE`
+symbols, such as `["HOSE:BID", "HOSE:CTG"]`; the keyword's value is ignored.
 
 ```python
 import asyncio

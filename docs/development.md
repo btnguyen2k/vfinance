@@ -346,13 +346,19 @@ The adapter requests `/chart-api/symbols?type=<CODE>` and returns the supplied
 symbols in response order without filtering.
 
 The public wrapper normalizes each returned symbol with `utils.normalize_ticker`
-before caching it. Results contain uppercase bare ticker codes, such as
+before caching it. Cached members contain uppercase bare ticker codes, such as
 `["BID", "CTG"]`. Internal dots, reported order, and duplicates are preserved.
+
+Supplying `include_exchange_prefix`, regardless of its value, returns
+`EXCHANGE:CODE` symbols. `VN30`, `VN100`, `VNIndex`, and `HOSE` use `HOSE`;
+`HNX30` and `HNX` use `HNX`; `UPCOM` uses `UPCOM`.
 
 Non-empty lists are cached in `INDEX-MEMBERS`, keyed by the stripped uppercase
 index code. `VN30`, `VN100`, and `HNX30` use 604800 seconds (7 days); the other
 supported lists use 86400 seconds (24 hours). Reads do not renew expiry, and
 every public call returns a fresh list to protect cached membership from mutation.
+Both output formats share the same cached members; formatting does not alter
+the cached list or its expiry.
 
 The adapter returns `[]` for unsupported codes, empty membership, and
 transport/HTTP/decoding errors. Empty results are not cached, so failures can be

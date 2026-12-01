@@ -36,6 +36,38 @@ def test_get_index_members_shares_cache_for_normalized_codes(index_code: str, lo
 
 
 @pytest.mark.parametrize(
+    ("index_code", "exchange"),
+    [
+        ("VN30", "HOSE"),
+        ("VN100", "HOSE"),
+        ("HNX30", "HNX"),
+        ("VNIndex", "HOSE"),
+        ("HOSE", "HOSE"),
+        ("HNX", "HNX"),
+        ("UPCOM", "UPCOM"),
+    ],
+)
+@pytest.mark.parametrize("include_exchange_prefix", [False, None, True])
+def test_get_index_members_includes_exchange_prefix_when_keyword_is_supplied(
+    index_code: str, exchange: str, include_exchange_prefix: object, lookup: AsyncMock
+) -> None:
+    lookup.return_value = ["hose:ctg", " BID.VN ", "upcom:abc.z", "ctg"]
+    first_code = f" {index_code.lower()} "
+    bare_members = ["CTG", "BID", "ABC.Z", "CTG"]
+    expected = [f"{exchange}:{symbol}" for symbol in bare_members]
+
+    result = asyncio.run(indices.get_index_members(first_code, include_exchange_prefix=include_exchange_prefix))
+    assert result == expected
+    result.clear()
+
+    assert asyncio.run(indices.get_index_members(index_code.upper())) == bare_members
+    assert (
+        asyncio.run(indices.get_index_members(index_code, include_exchange_prefix=include_exchange_prefix)) == expected
+    )
+    lookup.assert_awaited_once_with(first_code)
+
+
+@pytest.mark.parametrize(
     ("index_code", "ttl"),
     [
         ("VN30", 604800),
@@ -90,21 +122,34 @@ def test_get_index_members_returns_lists_independent_of_the_cache(
     second = asyncio.run(indices.get_index_members("vn30"))
     second.append("CTG")
 
+    prefixed = asyncio.run(indices.get_index_members("VN30", include_exchange_prefix=True))
+    assert prefixed == ["HOSE:BID"]
+    prefixed.clear()
+
     assert asyncio.run(indices.get_index_members(" VN30 ")) == ["BID"]
     lookup.assert_awaited_once_with("VN30")
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}, {"raise_on_error": True}])
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({}, ["BID"]),
+        ({"raise_on_error": False}, ["BID"]),
+        ({"raise_on_error": True}, ["BID"]),
+        ({"include_exchange_prefix": False}, ["HOSE:BID"]),
+    ],
+)
 def test_get_index_members_retries_empty_results_without_logging(
     kwargs: dict[str, object],
+    expected: list[str],
     lookup: AsyncMock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     lookup.side_effect = [[], ["BID"]]
 
     assert asyncio.run(indices.get_index_members("VN30", **kwargs)) == []
-    assert asyncio.run(indices.get_index_members("vn30", **kwargs)) == ["BID"]
-    assert asyncio.run(indices.get_index_members(" VN30 ", **kwargs)) == ["BID"]
+    assert asyncio.run(indices.get_index_members("vn30", **kwargs)) == expected
+    assert asyncio.run(indices.get_index_members(" VN30 ", **kwargs)) == expected
 
     assert lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.indices"]
@@ -146,7 +191,7 @@ def test_get_index_members_raises_the_logged_original_error_when_keyword_is_supp
 def test_get_index_members_ignores_unrecognized_keywords(lookup: AsyncMock) -> None:
     lookup.return_value = ["BID"]
 
-    assert asyncio.run(indices.get_index_members("VN30", unrelated=True)) == ["BID"]
+    assert asyncio.run(indices.get_index_members("VN30", unrelated=True, include_exchange=True)) == ["BID"]
     lookup.assert_awaited_once_with("VN30")
 
 
@@ -204,6 +249,7 @@ def test_get_index_members_returns_empty_for_unsupported_codes_without_fetching(
     monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
 
     assert asyncio.run(indices.get_index_members(index_code, raise_on_error=True)) == []
+    assert asyncio.run(indices.get_index_members(index_code, include_exchange_prefix=False, raise_on_error=True)) == []
     transport.assert_not_awaited()
 
 
