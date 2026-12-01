@@ -12,11 +12,12 @@ Fetch Vietnam stock market data from public sources.
 | **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
 | **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                      |
+| **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                  |
 
 ## Usage
 
-Stock and index lookups are asynchronous. Stock tickers can be written as `BID`,
-`HOSE:BID`, or `BID.VN`; case and surrounding whitespace are ignored.
+Stock, index, and sector lookups are asynchronous. Stock tickers can be written as
+`BID`, `HOSE:BID`, or `BID.VN`; case and surrounding whitespace are ignored.
 
 By default, missing data and stock lookup failures return `None`. To receive
 lookup exceptions instead, pass `raise_on_error=True`.
@@ -129,6 +130,32 @@ asyncio.run(main())
 Unsupported codes, unavailable member lists, and unexpected failures return `[]`.
 Pass `raise_on_error=True` to re-raise unexpected exceptions. Exchange-wide lists
 may include other listed instruments, not only stocks.
+
+### Find a sector's members
+
+Use `indices.get_sector_members` to build industry-focused watchlists. Pass an
+industry-group name or a sector slug, such as `ngan-hang` for banking. Case,
+punctuation, and repeated whitespace are normalized.
+
+```python
+import asyncio
+
+from vfinance import indices
+
+
+async def main() -> None:
+    members = await indices.get_sector_members("ngan-hang")
+    if not members:
+        print("Sector membership is unavailable.")
+    else:
+        print("Banking sector:", ", ".join(members))
+
+
+asyncio.run(main())
+```
+
+Unsupported sectors, unavailable member lists, and unexpected failures return `[]`.
+Pass `raise_on_error=True` to re-raise unexpected exceptions.
 
 ### Keep ticker identifiers consistent across datasets
 

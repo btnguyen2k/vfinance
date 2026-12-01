@@ -16,8 +16,11 @@ __all__ = [
     "get_quote",
     "get_history",
     "get_index_members",
+    "get_sector_members",
 ]
 
+# Map industry-group names to their DNSE sector slugs.
+DNSE_GICS_SECTORS: dict[str, str] = {}
 _logger = logging.getLogger(__name__)
 _BASE_URL = "https://api.dnse.com.vn/"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
@@ -496,7 +499,7 @@ async def get_history(
 
 
 async def get_index_members(index_code: str) -> list[str]:
-    """Retrieve member symbols for a supported VN index or exchange.
+    """Retrieve member symbols for a supported VN index or exchange from DNSE/Entrade API.
 
     Args:
         index_code (str): VN30, VN100, HNX30, HOSE, HNX, UPCOM, or VNIndex.
@@ -537,22 +540,41 @@ async def get_index_members(index_code: str) -> list[str]:
 
 
 async def get_sector_members(sector_slug: str) -> list[str]:
-    """Retrieve member symbols for a supported VN GICS sector.
+    """Retrieve member symbols for a supported VN GICS sector from DNSE/Entrade API.
 
     Args:
-        sector_slug (str): A GICS sector slug, such as "information-technology".
-            Case and surrounding whitespace are ignored.
+        sector_slug (str): A supported GICS sector slug, such as "ngan-hang" or
+            "phan-mem-va-dich-vu". Case and surrounding whitespace are ignored.
 
     Returns:
         list[str]: Member symbols in response order. Returns an empty list for
             unsupported slugs, non-string input, empty membership, HTTP errors,
             request or decoding failures, or an invalid symbols list.
-    """
-    # TODO
-    # - fetch the membership from _BASE_URL/market-api/gics/sectors/quan-ly-va-phat-trien-bat-dong-san
-    # - successful response contains a JSON object similar to this: {"name":"Ngân hàng","sectorId":"12","symbols":["ABB","ACB","BAB","BID","BVB","CTG","EIB","HDB","KLB","LPB","MBB","MSB","NAB","NVB","OCB","PCB","PGB","SGB","SHB","SSB","STB","TCB","TPB","VAB","VBB","VCB","VIB","VPB"]}
-    # - return the "symbols" list if it is a list of nonempty strings, otherwise return an empty list
-    # - return empty list if error
-    # - only the following 22 slugs are accepted, lower-cased and whitespace stripped
 
-    pass
+    Raises:
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(sector_slug, str):
+        return []
+    sector_slug = sector_slug.strip().lower()
+    if sector_slug not in DNSE_GICS_SECTORS.values():
+        return []
+
+    try:
+        response = await _utils.fetch_url_async(
+            f"{_BASE_URL.rstrip('/')}/market-api/gics/sectors/{sector_slug}"
+        )
+        if not response.is_successful():
+            return []
+        payload = json.loads(response.content)
+    except Exception:
+        return []
+
+    if not isinstance(payload, dict):
+        return []
+    symbols = payload.get("symbols")
+    if not isinstance(symbols, list) or any(
+        not isinstance(symbol, str) or not symbol.strip() for symbol in symbols
+    ):
+        return []
+    return symbols

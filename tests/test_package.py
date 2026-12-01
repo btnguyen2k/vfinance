@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 import vfinance
+from vfinance import _dnse
 from vfinance.models import StockQuote, SymbolInfo
 
 
@@ -20,14 +21,15 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             sys.executable,
             "-I",
             "-c",
-            "import vfinance; "
+            "import json; import vfinance; "
+            "from importlib.resources import files; "
             "import vfinance._cache as cache; "
             "import vfinance._dnse as dnse; "
             "import vfinance.indices as indices; "
             "import vfinance.models as models; "
             "import vfinance.stocks as stocks; "
-            "from vfinance._dnse import get_quote; "
-            "from vfinance.indices import get_index_members; "
+            "from vfinance._dnse import get_quote, get_sector_members; "
+            "from vfinance.indices import get_index_members, get_sector_members; "
             "from vfinance.models import StockQuote, SymbolInfo; "
             "from vfinance.stocks import get_info, get_quote, get_history; "
             "from vfinance._utils import fetch_url_async; "
@@ -38,6 +40,9 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "for name in models.__all__); "
             "assert all(getattr(dnse, name).__module__ == 'vfinance._dnse' "
             "for name in dnse.__all__); "
+            "assert dnse.DNSE_GICS_SECTORS == json.loads("
+            "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
+            ".read_text(encoding='utf-8')); "
             "assert all(getattr(indices, name).__module__ == 'vfinance.indices' "
             "for name in indices.__all__); "
             "assert all(getattr(stocks, name).__module__ == 'vfinance.stocks' "
@@ -68,16 +73,19 @@ def sectors_resource(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     resource = tmp_path.joinpath("resources", "dnse_gics_sectors.json")
     resource.parent.mkdir()
     monkeypatch.setattr(resources, "files", lambda _: tmp_path)
-    monkeypatch.setattr(vfinance, "_DNSE_GICS_SECTORS", vfinance._DNSE_GICS_SECTORS)
+    monkeypatch.setattr(_dnse, "DNSE_GICS_SECTORS", _dnse.DNSE_GICS_SECTORS)
     return resource
 
 
 def test_package_loads_sector_resource(sectors_resource: Path) -> None:
-    sectors_resource.write_text('{"ngan-hang": ["BID"]}', encoding="utf-8")
+    sectors = {"NG\u00c2N H\u00c0NG": "ngan-hang"}
+    sectors_resource.write_text(
+        json.dumps(sectors, ensure_ascii=False), encoding="utf-8"
+    )
 
     reload(vfinance)
 
-    assert vfinance._DNSE_GICS_SECTORS == {"ngan-hang": ["BID"]}
+    assert _dnse.DNSE_GICS_SECTORS == sectors
 
 
 def test_package_uses_empty_sectors_when_resource_is_missing(
@@ -85,7 +93,7 @@ def test_package_uses_empty_sectors_when_resource_is_missing(
 ) -> None:
     reload(vfinance)
 
-    assert vfinance._DNSE_GICS_SECTORS == {}
+    assert _dnse.DNSE_GICS_SECTORS == {}
 
 
 @pytest.mark.parametrize("content", [b"", b"{invalid", b"\xff"])
@@ -96,7 +104,27 @@ def test_package_uses_empty_sectors_when_resource_cannot_be_parsed(
 
     reload(vfinance)
 
-    assert vfinance._DNSE_GICS_SECTORS == {}
+    assert _dnse.DNSE_GICS_SECTORS == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        {"BANKING": ["ngan-hang"]},
+        {"": "ngan-hang"},
+        {"BANKING": " "},
+    ],
+)
+def test_package_uses_empty_sectors_when_resource_is_not_a_valid_mapping(
+    payload: object, sectors_resource: Path
+) -> None:
+    sectors_resource.write_text(json.dumps(payload), encoding="utf-8")
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
 
 
 def test_package_uses_empty_sectors_when_resource_is_unreadable(
@@ -108,7 +136,7 @@ def test_package_uses_empty_sectors_when_resource_is_unreadable(
 
     reload(vfinance)
 
-    assert vfinance._DNSE_GICS_SECTORS == {}
+    assert _dnse.DNSE_GICS_SECTORS == {}
 
 
 def test_symbol_info_omits_removed_profile_fields() -> None:

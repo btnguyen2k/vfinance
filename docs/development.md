@@ -358,6 +358,31 @@ presence-based `raise_on_error` keyword is supplied. Other keywords are ignored,
 and cancellation propagates without failure logging, as in `vfinance.stocks`.
 The option does not turn the adapter's empty results into exceptions.
 
+## Sector membership
+
+Package initialization loads the bundled `resources/dnse_gics_sectors.json` into
+`vfinance._dnse.DNSE_GICS_SECTORS`. The mapping relates industry-group labels to
+DNSE slugs. Missing, unreadable, invalid JSON, or invalid mapping entries produce
+an empty dict instead of preventing package imports.
+
+`vfinance._dnse.get_sector_members(sector_slug)` accepts only slugs from that
+mapping, ignoring input case and surrounding whitespace. It requests
+`/market-api/gics/sectors/<SLUG>` and returns the reported `symbols` in response
+order. Unsupported inputs, unavailable mappings, HTTP/transport/decoding errors,
+and invalid symbol lists return `[]`; cancellation propagates unchanged.
+
+`vfinance.indices.get_sector_members(sector)` first tries the sanitized uppercase
+industry-group name, then a lowercase hyphen-separated slug. ASCII and Unicode
+punctuation become word separators, repeated whitespace is collapsed, and
+Vietnamese accents are retained. The resolved slug is passed to the private
+sector adapter.
+
+Non-empty results are cached in `SECTOR-MEMBERS` for 604800 seconds (7 days),
+keyed by the resolved slug so name and slug variants share membership. Every call
+returns a fresh list; empty results and failures are not cached. Wrapper logging,
+ignored keywords, presence-based `raise_on_error`, and cancellation follow
+the public index-membership API.
+
 ## Internal cache
 
 `vfinance._cache` holds a process-wide dictionary of named `Cache` instances.

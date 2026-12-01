@@ -1495,3 +1495,105 @@ def test_get_index_members_propagates_cancellation(transport: AsyncMock) -> None
     with pytest.raises(asyncio.CancelledError) as raised:
         asyncio.run(_dnse.get_index_members("VN30"))
     assert raised.value is error
+
+
+@pytest.fixture
+def sector_transport(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    monkeypatch.setattr(
+        _dnse,
+        "DNSE_GICS_SECTORS",
+        {"BANKING": "ngan-hang", "CUSTOM": "custom-slug"},
+    )
+    fetch = AsyncMock(
+        return_value=HttpResponse(
+            status=200, content=json.dumps({"symbols": ["BID", "ACB"]})
+        )
+    )
+    monkeypatch.setattr(_dnse._utils, "fetch_url_async", fetch)
+    return fetch
+
+
+@pytest.mark.parametrize(
+    ("sector_slug", "query_slug"),
+    [
+        ("ngan-hang", "ngan-hang"),
+        (" NGAN-HANG ", "ngan-hang"),
+        (" CuStOm-SlUg ", "custom-slug"),
+    ],
+)
+def test_get_sector_members_reads_supported_symbols_in_response_order(
+    sector_slug: str, query_slug: str, sector_transport: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_sector_members(sector_slug)) == ["BID", "ACB"]
+    sector_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/market-api/gics/sectors/{query_slug}"
+    )
+
+
+@pytest.mark.parametrize("sector_slug", ["BANKING", "unknown", "", None, 123])
+def test_get_sector_members_rejects_unsupported_input_before_fetching(
+    sector_slug: object, sector_transport: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_sector_members(sector_slug)) == []  # type: ignore[arg-type]
+    sector_transport.assert_not_awaited()
+
+
+def test_get_sector_members_returns_empty_when_mapping_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, sector_transport: AsyncMock
+) -> None:
+    monkeypatch.setattr(_dnse, "DNSE_GICS_SECTORS", {})
+
+    assert asyncio.run(_dnse.get_sector_members("ngan-hang")) == []
+    sector_transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [
+        (404, "Not found"),
+        (503, '{"symbols":["BID"]}'),
+        (200, "{invalid"),
+        (200, "[]"),
+        (200, "{}"),
+        (200, '{"symbols":null}'),
+        (200, '{"symbols":"BID"}'),
+        (200, '{"symbols":["BID",null]}'),
+        (200, '{"symbols":["BID"," "]}'),
+        (200, '{"symbols":[]}'),
+    ],
+)
+def test_get_sector_members_returns_empty_for_unavailable_or_invalid_responses(
+    status: int, content: str, sector_transport: AsyncMock
+) -> None:
+    sector_transport.return_value = HttpResponse(status=status, content=content)
+
+    assert asyncio.run(_dnse.get_sector_members("ngan-hang")) == []
+    sector_transport.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        URLError("Connection failed"),
+        TimeoutError("Request timed out"),
+        ValueError("Unsupported content encoding"),
+    ],
+)
+def test_get_sector_members_returns_empty_for_fetch_errors(
+    error: Exception, sector_transport: AsyncMock
+) -> None:
+    sector_transport.side_effect = error
+
+    assert asyncio.run(_dnse.get_sector_members("ngan-hang")) == []
+    sector_transport.assert_awaited_once()
+
+
+def test_get_sector_members_propagates_cancellation(
+    sector_transport: AsyncMock,
+) -> None:
+    error = asyncio.CancelledError()
+    sector_transport.side_effect = error
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(_dnse.get_sector_members("ngan-hang"))
+    assert raised.value is error
