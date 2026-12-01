@@ -21,12 +21,8 @@ def lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return lookup
 
 
-@pytest.mark.parametrize(
-    "index_code", ["VN30", "VN100", "HNX30", "VNIndex", "HOSE", "HNX", "UPCOM"]
-)
-def test_get_index_members_shares_cache_for_normalized_codes(
-    index_code: str, lookup: AsyncMock
-) -> None:
+@pytest.mark.parametrize("index_code", ["VN30", "VN100", "HNX30", "VNIndex", "HOSE", "HNX", "UPCOM"])
+def test_get_index_members_shares_cache_for_normalized_codes(index_code: str, lookup: AsyncMock) -> None:
     members = ["CTG", "BID"]
     lookup.return_value = members
     first_code = f" {index_code.lower()} "
@@ -98,9 +94,7 @@ def test_get_index_members_returns_lists_independent_of_the_cache(
     lookup.assert_awaited_once_with("VN30")
 
 
-@pytest.mark.parametrize(
-    "kwargs", [{}, {"raise_on_error": False}, {"raise_on_error": True}]
-)
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}, {"raise_on_error": True}])
 def test_get_index_members_retries_empty_results_without_logging(
     kwargs: dict[str, object],
     lookup: AsyncMock,
@@ -113,9 +107,7 @@ def test_get_index_members_retries_empty_results_without_logging(
     assert asyncio.run(indices.get_index_members(" VN30 ", **kwargs)) == ["BID"]
 
     assert lookup.await_count == 2
-    assert not [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
 
 
 def test_get_index_members_logs_failures_and_retries_without_caching(
@@ -128,9 +120,7 @@ def test_get_index_members_logs_failures_and_retries_without_caching(
     assert asyncio.run(indices.get_index_members("VN30")) == ["BID"]
     assert lookup.await_count == 2
 
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None and record.exc_info[1] is error
     assert " vn30 " in record.getMessage()
@@ -149,9 +139,7 @@ def test_get_index_members_raises_the_logged_original_error_when_keyword_is_supp
 
     assert raised.value is error
     lookup.assert_awaited_once_with("VN30")
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
     assert record.exc_info is not None and record.exc_info[1] is error
 
 
@@ -163,9 +151,7 @@ def test_get_index_members_ignores_unrecognized_keywords(lookup: AsyncMock) -> N
 
 
 @pytest.mark.parametrize("index_code", [None, 123])
-def test_get_index_members_returns_empty_for_non_string_input(
-    index_code: object, lookup: AsyncMock
-) -> None:
+def test_get_index_members_returns_empty_for_non_string_input(index_code: object, lookup: AsyncMock) -> None:
     assert asyncio.run(indices.get_index_members(index_code)) == []  # type: ignore[arg-type]
     lookup.assert_not_awaited()
 
@@ -190,9 +176,7 @@ def test_get_index_members_propagates_cancellation(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(indices.get_index_members("VN30", **kwargs))
 
-    assert not [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
 
 
 def test_get_index_members_delegates_to_the_http_backed_adapter(
@@ -209,9 +193,7 @@ def test_get_index_members_delegates_to_the_http_backed_adapter(
 
     assert asyncio.run(indices.get_index_members(" vn30 ")) == members
     assert asyncio.run(indices.get_index_members("VN30")) == members
-    transport.assert_awaited_once_with(
-        "https://api.dnse.com.vn/chart-api/symbols?type=VN30"
-    )
+    transport.assert_awaited_once_with("https://api.dnse.com.vn/chart-api/symbols?type=VN30")
 
 
 @pytest.mark.parametrize("index_code", ["UNKNOWN", "", "HOSE:VN30", "VN30.VN"])
@@ -354,16 +336,12 @@ def test_get_sector_members_retries_empty_results_without_logging(
 ) -> None:
     sector_lookup.side_effect = [[], ["BID"]]
 
-    assert (
-        asyncio.run(indices.get_sector_members("ngan-hang", raise_on_error=True)) == []
-    )
+    assert asyncio.run(indices.get_sector_members("ngan-hang", raise_on_error=True)) == []
     assert asyncio.run(indices.get_sector_members("NGAN HANG")) == ["BID"]
     assert asyncio.run(indices.get_sector_members("ngan-hang")) == ["BID"]
 
     assert sector_lookup.await_count == 2
-    assert not [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
 
 
 def test_get_sector_members_logs_failures_and_retries_without_caching(
@@ -376,9 +354,7 @@ def test_get_sector_members_logs_failures_and_retries_without_caching(
     assert asyncio.run(indices.get_sector_members("ngan-hang")) == ["BID"]
     assert sector_lookup.await_count == 2
 
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None and record.exc_info[1] is error
     assert " ngan-hang " in record.getMessage()
@@ -393,21 +369,15 @@ def test_get_sector_members_raises_the_logged_original_error_when_keyword_is_sup
     sector_lookup.side_effect = error
 
     with pytest.raises(RuntimeError) as raised:
-        asyncio.run(
-            indices.get_sector_members("ngan-hang", raise_on_error=raise_on_error)
-        )
+        asyncio.run(indices.get_sector_members("ngan-hang", raise_on_error=raise_on_error))
 
     assert raised.value is error
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
     assert record.exc_info is not None and record.exc_info[1] is error
 
 
 @pytest.mark.parametrize("sector", [None, 123])
-def test_get_sector_members_returns_empty_for_non_string_input(
-    sector: object, sector_lookup: AsyncMock
-) -> None:
+def test_get_sector_members_returns_empty_for_non_string_input(sector: object, sector_lookup: AsyncMock) -> None:
     assert asyncio.run(indices.get_sector_members(sector)) == []  # type: ignore[arg-type]
     sector_lookup.assert_not_awaited()
 
@@ -449,9 +419,7 @@ def test_get_sector_members_propagates_cancellation(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(indices.get_sector_members("ngan-hang", **kwargs))
 
-    assert not [
-        record for record in caplog.records if record.name == "vfinance.indices"
-    ]
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
 
 
 @pytest.mark.parametrize(
@@ -474,6 +442,4 @@ def test_get_sector_members_delegates_to_the_adapter_and_retries_failures(
     assert asyncio.run(indices.get_sector_members("NGAN HANG")) == members
     assert asyncio.run(indices.get_sector_members("ngan-hang")) == members
     assert transport.await_count == 2
-    transport.assert_awaited_with(
-        "https://api.dnse.com.vn/market-api/gics/sectors/ngan-hang"
-    )
+    transport.assert_awaited_with("https://api.dnse.com.vn/market-api/gics/sectors/ngan-hang")

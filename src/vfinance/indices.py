@@ -53,11 +53,7 @@ async def get_index_members(index_code: str, **kwargs: object) -> list[str]:
 
         members = await _dnse.get_index_members(index_code)
         if members:
-            ttl = (
-                _INDEX_CACHE_TTL
-                if key in {"VN30", "VN100", "HNX30"}
-                else _MEMBERS_CACHE_TTL
-            )
+            ttl = _INDEX_CACHE_TTL if key in {"VN30", "VN100", "HNX30"} else _MEMBERS_CACHE_TTL
             _cache.set(_MEMBERS_CACHE_DOMAIN, key, members, ttl=ttl)
         return list(members)
     except Exception as error:
@@ -102,10 +98,7 @@ async def get_sector_members(sector: str, **kwargs: object) -> list[str]:
         if not isinstance(sector, str):
             raise TypeError("sector must be a string")
         words = "".join(
-            " "
-            if char in string.punctuation or unicodedata.category(char).startswith("P")
-            else char
-            for char in sector
+            " " if char in string.punctuation or unicodedata.category(char).startswith("P") else char for char in sector
         ).split()
         slug = _dnse.DNSE_GICS_SECTORS.get(" ".join(words).upper())
         if slug is None:

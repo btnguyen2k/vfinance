@@ -18,10 +18,7 @@ async def main() -> None:
         if info is not None and info.industry_group and info.industry_group_slug:
             # Replace punctuation without removing Vietnamese letters or accents.
             industry_group = "".join(
-                " "
-                if char in string.punctuation
-                or unicodedata.category(char).startswith("P")
-                else char
+                " " if char in string.punctuation or unicodedata.category(char).startswith("P") else char
                 for char in info.industry_group.upper()
             )
             industry_group = " ".join(industry_group.split())
@@ -32,16 +29,11 @@ async def main() -> None:
         print(f"{industry_group}: {industry_group_slug}")
 
     resource_path = (
-        Path(__file__)
-        .resolve()
-        .parents[1]
-        .joinpath("src", "vfinance", "resources", "dnse_gics_sectors.json")
+        Path(__file__).resolve().parents[1].joinpath("src", "vfinance", "resources", "dnse_gics_sectors.json")
     )
     resource_data = {
         "desc": "Mapping industry group name to industry group slug",
-        "timestamp": datetime.now(
-            timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
-        ).isoformat(),
+        "timestamp": datetime.now(timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")).isoformat(),
         "data": dict(sorted(sector_map.items())),
     }
     resource_path.write_text(

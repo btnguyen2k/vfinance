@@ -42,9 +42,7 @@ class SymbolInfo(BaseModel):
             incorrect type, or an immutable field is changed.
     """
 
-    model_config = ConfigDict(
-        frozen=True, strict=True, extra="ignore", allow_inf_nan=False
-    )
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
 
     exchange: str
     symbol: str
@@ -89,9 +87,7 @@ class StockQuote(BaseModel):
             incorrect type, a price is not finite, or an immutable field is changed.
     """
 
-    model_config = ConfigDict(
-        frozen=True, strict=True, extra="ignore", allow_inf_nan=False
-    )
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
 
     timestamp: datetime
     exchange: str

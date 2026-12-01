@@ -36,9 +36,7 @@ def profile() -> SymbolInfo:
 
 
 @pytest.mark.parametrize("ticker", ["FPT", "hose:fpt", "FPT.VN"])
-def test_get_info_returns_the_adapter_profile(
-    ticker: str, lookup: AsyncMock, profile: SymbolInfo
-) -> None:
+def test_get_info_returns_the_adapter_profile(ticker: str, lookup: AsyncMock, profile: SymbolInfo) -> None:
     lookup.return_value = profile
 
     assert asyncio.run(stocks.get_info(ticker)) is profile
@@ -77,9 +75,7 @@ def test_get_info_refreshes_after_24_hours(
     assert lookup.await_count == 2
 
 
-@pytest.mark.parametrize(
-    "kwargs", [{}, {"raise_on_error": False}, {"raise_on_error": True}]
-)
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}, {"raise_on_error": True}])
 def test_get_info_returns_none_for_missing_symbols(
     kwargs: dict[str, object], lookup: AsyncMock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -90,9 +86,7 @@ def test_get_info_returns_none_for_missing_symbols(
     assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
 
 
-def test_get_info_retries_missing_profiles(
-    lookup: AsyncMock, profile: SymbolInfo
-) -> None:
+def test_get_info_retries_missing_profiles(lookup: AsyncMock, profile: SymbolInfo) -> None:
     lookup.side_effect = [None, profile]
 
     assert asyncio.run(stocks.get_info("FPT")) is None
@@ -124,9 +118,7 @@ def test_get_info_returns_none_for_lookup_failures(
     assert asyncio.run(stocks.get_info("FPT.VN")) is profile
     assert lookup.await_count == 2
 
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.stocks"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None and record.exc_info[1] is error
     assert "FPT" in record.getMessage()
@@ -145,9 +137,7 @@ def test_get_info_raises_the_logged_original_error_when_keyword_is_supplied(
 
     assert raised.value is error
     lookup.assert_awaited_once_with("FPT")
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.stocks"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
     assert record.exc_info is not None and record.exc_info[1] is error
     assert "FPT" in record.getMessage()
     assert "RuntimeError: Lookup failed" in record.getMessage()
@@ -221,9 +211,7 @@ def quote() -> StockQuote:
 
 
 @pytest.mark.parametrize("code", ["FPT", "ABC.Z"])
-def test_get_quote_returns_and_caches_normalized_quotes(
-    code: str, quote_lookup: AsyncMock, quote: StockQuote
-) -> None:
+def test_get_quote_returns_and_caches_normalized_quotes(code: str, quote_lookup: AsyncMock, quote: StockQuote) -> None:
     quote = quote.model_copy(update={"symbol": code})
     quote_lookup.return_value = quote
     first_ticker = f" hose:{code.lower()} "
@@ -241,9 +229,7 @@ def test_get_quote_refreshes_after_five_minutes(
 ) -> None:
     clock = Mock(return_value=100.0)
     monkeypatch.setattr(_cache, "monotonic", clock)
-    updated = quote.model_copy(
-        update={"timestamp": quote.timestamp + timedelta(minutes=5)}
-    )
+    updated = quote.model_copy(update={"timestamp": quote.timestamp + timedelta(minutes=5)})
     quote_lookup.side_effect = [quote, updated]
 
     assert asyncio.run(stocks.get_quote("FPT")) is quote
@@ -270,9 +256,7 @@ def test_get_quote_retries_unavailable_quotes_without_logging(
     assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
 
 
-@pytest.mark.parametrize(
-    "error", [RuntimeError("HTTP 503"), ValueError("Invalid quote")]
-)
+@pytest.mark.parametrize("error", [RuntimeError("HTTP 503"), ValueError("Invalid quote")])
 def test_get_quote_logs_and_retries_lookup_failures(
     error: Exception,
     quote_lookup: AsyncMock,
@@ -285,9 +269,7 @@ def test_get_quote_logs_and_retries_lookup_failures(
     assert _cache.get("STOCK-QUOTE", "FPT") is None
     assert asyncio.run(stocks.get_quote("FPT.VN")) is quote
 
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.stocks"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None and record.exc_info[1] is error
     assert "FPT" in record.getMessage()
@@ -308,9 +290,7 @@ def test_get_quote_raises_the_original_error_when_keyword_is_supplied(
 
     assert raised.value is error
     quote_lookup.assert_awaited_once_with("FPT")
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.stocks"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
     assert record.exc_info is not None and record.exc_info[1] is error
     assert "FPT" in record.getMessage()
     assert "RuntimeError: Quote lookup failed" in record.getMessage()
@@ -375,10 +355,7 @@ def history_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 @pytest.fixture
 def history(history_now: datetime, quote: StockQuote) -> list[StockQuote]:
     end = history_now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return [
-        quote.model_copy(update={"timestamp": end - timedelta(days=days)})
-        for days in (35, 30, 5, 3, 0)
-    ]
+    return [quote.model_copy(update={"timestamp": end - timedelta(days=days)}) for days in (35, 30, 5, 3, 0)]
 
 
 @pytest.mark.parametrize("code", ["FPT", "ABC.Z"])
@@ -413,9 +390,7 @@ def test_get_history_defaults_non_positive_windows_to_thirty_days(
     history_lookup.assert_awaited_once_with("FPT", 1826)
 
 
-def test_get_history_does_not_expose_the_cached_list(
-    history_lookup: AsyncMock, history: list[StockQuote]
-) -> None:
+def test_get_history_does_not_expose_the_cached_list(history_lookup: AsyncMock, history: list[StockQuote]) -> None:
     history_lookup.return_value = history
     result = asyncio.run(stocks.get_history("FPT", 60))
 
@@ -433,9 +408,7 @@ def test_get_history_refreshes_after_seven_days_without_renewing_expiry(
 ) -> None:
     clock = Mock(return_value=100.0)
     monkeypatch.setattr(_cache, "monotonic", clock)
-    updated = [
-        quote.model_copy(update={"market_price": 121_000.0}) for quote in history
-    ]
+    updated = [quote.model_copy(update={"market_price": 121_000.0}) for quote in history]
     history_lookup.side_effect = [history, updated]
 
     assert asyncio.run(stocks.get_history("FPT")) == history[1:4]
@@ -466,9 +439,7 @@ def test_get_history_handles_leap_day_five_year_lookbacks(
     monkeypatch: pytest.MonkeyPatch, history_lookup: AsyncMock
 ) -> None:
     clock = Mock(wraps=datetime)
-    clock.now.return_value = datetime(
-        2024, 2, 29, 10, 30, tzinfo=timezone(timedelta(hours=7))
-    )
+    clock.now.return_value = datetime(2024, 2, 29, 10, 30, tzinfo=timezone(timedelta(hours=7)))
     monkeypatch.setattr(stocks, "datetime", clock)
     history_lookup.return_value = []
 
@@ -531,9 +502,7 @@ def test_get_history_logs_and_retries_original_errors(
     assert asyncio.run(stocks.get_history("FPT", 14, unrelated=True)) is None
     assert _cache.get("STOCK-HISTORY", "FPT") is None
     assert asyncio.run(stocks.get_history("FPT.VN", 14)) == history[2:4]
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.stocks"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None and record.exc_info[1] is error
     assert "FPT" in record.getMessage()
@@ -555,9 +524,7 @@ def test_get_history_raises_the_logged_error_when_keyword_is_supplied(
         asyncio.run(stocks.get_history("FPT", 14, raise_on_error=raise_on_error))
     assert raised.value is error
     history_lookup.assert_awaited_once_with("FPT", 1826)
-    (record,) = [
-        record for record in caplog.records if record.name == "vfinance.stocks"
-    ]
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
     assert record.exc_info is not None and record.exc_info[1] is error
 
 
@@ -606,9 +573,7 @@ def test_get_history_integrates_daily_quotes_and_listing_exchange(
     monkeypatch: pytest.MonkeyPatch, history_now: datetime
 ) -> None:
     monkeypatch.setattr(stocks._dnse, "datetime", stocks.datetime)
-    end = int(
-        history_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    )
+    end = int(history_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     fetch = AsyncMock(
         side_effect=[
             HttpResponse(
@@ -626,9 +591,7 @@ def test_get_history_integrates_daily_quotes_and_listing_exchange(
             ),
             HttpResponse(
                 status=200,
-                content=json.dumps(
-                    {"data": [{"symbol": "FPT", "floor": "HOSE", "companyName": "FPT"}]}
-                ),
+                content=json.dumps({"data": [{"symbol": "FPT", "floor": "HOSE", "companyName": "FPT"}]}),
             ),
         ]
     )

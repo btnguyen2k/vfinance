@@ -60,9 +60,7 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
     """
     symbol = utils.normalize_ticker(ticker)
 
-    response = await _utils.fetch_url_async(
-        f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={symbol}"
-    )
+    response = await _utils.fetch_url_async(f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={symbol}")
     if response.status == 404:
         return None
     if not response.is_successful():
@@ -85,9 +83,7 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
     return None
 
 
-async def get_info_multi(
-    tickers: list[str], **kwargs: object
-) -> dict[str, models.SymbolInfo]:
+async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, models.SymbolInfo]:
     """Retrieve multiple VN stock symbol profiles from DNSE/Entrade API.
 
     Args:
@@ -132,11 +128,7 @@ async def get_info_multi(
     if not isinstance(tickers, list):
         raise TypeError("tickers must be a list")
     delay = kwargs.get("delay_seconds_between_batch", 0.5)
-    if (
-        isinstance(delay, bool)
-        or not isinstance(delay, (int, float))
-        or not 0 < delay < math.inf
-    ):
+    if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 < delay < math.inf:
         delay = 0.5
     symbols = []
     for ticker in tickers:
@@ -160,9 +152,7 @@ async def get_info_multi(
                 return profiles
 
             payload = json.loads(response.content)
-            if not isinstance(payload, dict) or not isinstance(
-                payload.get("data"), list
-            ):
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
                 raise ValueError("DNSE ticker response must contain a data list")
             for entry in payload["data"]:
                 if not isinstance(entry, dict):
@@ -174,11 +164,7 @@ async def get_info_multi(
                 if symbol not in batch:
                     continue
                 info = _parse_symbol_info(entry, symbol)
-                key = (
-                    f"{info.exchange}:{info.symbol}"
-                    if "return_full_ticker" in kwargs
-                    else info.symbol
-                )
+                key = f"{info.exchange}:{info.symbol}" if "return_full_ticker" in kwargs else info.symbol
                 profiles[key] = info
                 fetched += 1
             successful = True
@@ -186,8 +172,7 @@ async def get_info_multi(
             elapsed = perf_counter() - started
             if successful:
                 _logger.info(
-                    "DNSE ticker batch %d: time_taken=%.3fs, "
-                    "status=successful, fetched=%d, total_fetched=%d/%d",
+                    "DNSE ticker batch %d: time_taken=%.3fs, status=successful, fetched=%d, total_fetched=%d/%d",
                     start // 20 + 1,
                     elapsed,
                     fetched,
@@ -284,8 +269,7 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         if start < earliest_start:
             return None
         response = await _utils.fetch_url_async(
-            f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock"
-            f"?symbol={symbol}&resolution=1&from={start}&to={end}"
+            f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock?symbol={symbol}&resolution=1&from={start}&to={end}"
         )
         if response.status == 404:
             return None
@@ -293,13 +277,9 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
             payload = json.loads(response.content)
         except json.JSONDecodeError:
             if not response.is_successful():
-                raise RuntimeError(
-                    f"DNSE quote lookup returned HTTP {response.status}"
-                ) from None
+                raise RuntimeError(f"DNSE quote lookup returned HTTP {response.status}") from None
             raise
-        if not isinstance(payload, dict) or any(
-            field not in payload for field in ("t", "o", "h", "l", "c")
-        ):
+        if not isinstance(payload, dict) or any(field not in payload for field in ("t", "o", "h", "l", "c")):
             return None
         if not response.is_successful():
             raise RuntimeError(f"DNSE quote lookup returned HTTP {response.status}")
@@ -338,9 +318,7 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
     open_price = _get_quote_price(columns[1][0], "o")
     high_price = max(_get_quote_price(value, "h") for value in columns[2])
     low_price = min(_get_quote_price(value, "l") for value in columns[3])
-    close = (
-        _get_quote_price(columns[4][-1], "c") if columns[4][-1] is not None else None
-    )
+    close = _get_quote_price(columns[4][-1], "c") if columns[4][-1] is not None else None
     market_price = close if close is not None else _get_quote_price(columns[1][-1], "o")
     volume = 0
     for value in columns[5]:
@@ -384,9 +362,7 @@ def _get_quote_price(value: object, field: str) -> float:
     return price
 
 
-async def get_history(
-    ticker: str, num_days: int = 30
-) -> list[models.StockQuote] | None:
+async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote] | None:
     """Retrieve daily VN stock quotes from DNSE/Entrade API for a recent period.
 
     Args:
@@ -430,14 +406,11 @@ async def get_history(
     if num_days <= 0:
         num_days = 30
     symbol = utils.normalize_ticker(ticker)
-    today = datetime.now(_MARKET_TIMEZONE).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
+    today = datetime.now(_MARKET_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     end = int(today.timestamp())
     start = end - num_days * _SECONDS_PER_DAY
     response = await _utils.fetch_url_async(
-        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock"
-        f"?symbol={symbol}&resolution=1D&from={start}&to={end}"
+        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock?symbol={symbol}&resolution=1D&from={start}&to={end}"
     )
     if response.status == 404:
         return None
@@ -445,9 +418,7 @@ async def get_history(
         payload = json.loads(response.content)
     except json.JSONDecodeError:
         if not response.is_successful():
-            raise RuntimeError(
-                f"DNSE history lookup returned HTTP {response.status}"
-            ) from None
+            raise RuntimeError(f"DNSE history lookup returned HTTP {response.status}") from None
         raise
     fields = ("t", "o", "h", "l", "c", "v")
     if not isinstance(payload, dict) or any(field not in payload for field in fields):
@@ -492,10 +463,7 @@ async def get_history(
     info = await get_info(symbol)
     if info is None:
         return None
-    return [
-        models.StockQuote(exchange=info.exchange, symbol=symbol, **data)
-        for data in history_data
-    ]
+    return [models.StockQuote(exchange=info.exchange, symbol=symbol, **data) for data in history_data]
 
 
 async def get_index_members(index_code: str) -> list[str]:
@@ -520,9 +488,7 @@ async def get_index_members(index_code: str) -> list[str]:
         return []
 
     try:
-        response = await _utils.fetch_url_async(
-            f"{_BASE_URL.rstrip('/')}/chart-api/symbols?type={index_code}"
-        )
+        response = await _utils.fetch_url_async(f"{_BASE_URL.rstrip('/')}/chart-api/symbols?type={index_code}")
         if not response.is_successful():
             return []
         payload = json.loads(response.content)
@@ -532,9 +498,7 @@ async def get_index_members(index_code: str) -> list[str]:
     if not isinstance(payload, dict):
         return []
     symbols = payload.get("symbols")
-    if not isinstance(symbols, list) or any(
-        not isinstance(symbol, str) or not symbol.strip() for symbol in symbols
-    ):
+    if not isinstance(symbols, list) or any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
         return []
     return symbols
 
@@ -561,9 +525,7 @@ async def get_sector_members(sector_slug: str) -> list[str]:
         return []
 
     try:
-        response = await _utils.fetch_url_async(
-            f"{_BASE_URL.rstrip('/')}/market-api/gics/sectors/{sector_slug}"
-        )
+        response = await _utils.fetch_url_async(f"{_BASE_URL.rstrip('/')}/market-api/gics/sectors/{sector_slug}")
         if not response.is_successful():
             return []
         payload = json.loads(response.content)
@@ -573,8 +535,6 @@ async def get_sector_members(sector_slug: str) -> list[str]:
     if not isinstance(payload, dict):
         return []
     symbols = payload.get("symbols")
-    if not isinstance(symbols, list) or any(
-        not isinstance(symbol, str) or not symbol.strip() for symbol in symbols
-    ):
+    if not isinstance(symbols, list) or any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
         return []
     return symbols

@@ -120,9 +120,7 @@ async def get_quote(ticker: str, **kwargs: object) -> models.StockQuote | None:
         return None
 
 
-async def get_history(
-    ticker: str, num_days: int = 30, **kwargs: object
-) -> list[models.StockQuote] | None:
+async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list[models.StockQuote] | None:
     """Retrieve available daily VN stock quotes for a recent calendar period.
 
     Args:
@@ -165,9 +163,7 @@ async def get_history(
             raise TypeError("num_days must be an integer")
         days = num_days if num_days > 0 else 30
         key = utils.normalize_ticker(ticker)
-        today = datetime.now(_MARKET_TIMEZONE).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
+        today = datetime.now(_MARKET_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
         try:
             earliest = today.replace(year=today.year - 5)
         except ValueError:
@@ -182,9 +178,7 @@ async def get_history(
                 return None
             history = sorted(history, key=lambda quote: quote.timestamp)
             _cache.set(_HISTORY_CACHE_DOMAIN, key, history, ttl=_HISTORY_CACHE_TTL)
-        return [
-            quote for quote in history if start <= quote.timestamp.timestamp() < end
-        ]
+        return [quote for quote in history if start <= quote.timestamp.timestamp() < end]
     except Exception as error:
         _logger.exception(
             "Failed to retrieve stock history for ticker %r (num_days=%r): %s: %s",

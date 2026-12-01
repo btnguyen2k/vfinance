@@ -105,9 +105,7 @@ def test_package_uses_empty_sectors_when_resource_is_missing(
 
 
 @pytest.mark.parametrize("content", [b"", b"{invalid", b"\xff"])
-def test_package_uses_empty_sectors_when_resource_cannot_be_parsed(
-    content: bytes, sectors_resource: Path
-) -> None:
+def test_package_uses_empty_sectors_when_resource_cannot_be_parsed(content: bytes, sectors_resource: Path) -> None:
     sectors_resource.write_bytes(content)
 
     reload(vfinance)
@@ -143,9 +141,7 @@ def test_package_uses_empty_sectors_when_resource_is_not_a_valid_mapping(
         {"desc": "Sector mapping", "timestamp": "2026-12-01T16:20:23+07:00"},
     ],
 )
-def test_package_uses_empty_sectors_when_resource_has_no_data_mapping(
-    payload: object, sectors_resource: Path
-) -> None:
+def test_package_uses_empty_sectors_when_resource_has_no_data_mapping(payload: object, sectors_resource: Path) -> None:
     sectors_resource.write_text(json.dumps(payload), encoding="utf-8")
 
     reload(vfinance)
@@ -156,9 +152,7 @@ def test_package_uses_empty_sectors_when_resource_has_no_data_mapping(
 def test_package_uses_empty_sectors_when_resource_is_unreadable(
     sectors_resource: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        resources, "files", Mock(side_effect=PermissionError("Resource unavailable"))
-    )
+    monkeypatch.setattr(resources, "files", Mock(side_effect=PermissionError("Resource unavailable")))
 
     reload(vfinance)
 
@@ -216,16 +210,12 @@ def test_stock_quote_captures_values_with_an_optional_final_close(
     [
         (datetime(2026, 11, 27, 15, 0), "2026-11-27T15:00:00"),
         (
-            datetime(
-                2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=-4))
-            ),
+            datetime(2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=-4))),
             "2026-11-27T15:00:00.654321-04:00",
         ),
     ],
 )
-def test_stock_quote_formats_timestamp_as_iso8601(
-    timestamp: datetime, expected: str
-) -> None:
+def test_stock_quote_formats_timestamp_as_iso8601(timestamp: datetime, expected: str) -> None:
     quote = StockQuote(
         timestamp=timestamp,
         exchange="HOSE",
@@ -284,9 +274,7 @@ def test_symbol_info_dumps_unicode_json_and_validates_it() -> None:
 
 def test_stock_quote_dumps_iso_json_and_validates_round_trip_data() -> None:
     quote = StockQuote(
-        timestamp=datetime(
-            2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=7))
-        ),
+        timestamp=datetime(2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=7))),
         exchange="HOSE",
         symbol="FPT",
         market_price=120_000.0,
@@ -350,9 +338,7 @@ def test_models_ignore_undeclared_input_fields(model: SymbolInfo | StockQuote) -
         ("website", False, "string_type"),
     ],
 )
-def test_symbol_info_rejects_invalid_fields(
-    field: str, value: object, error_type: str
-) -> None:
+def test_symbol_info_rejects_invalid_fields(field: str, value: object, error_type: str) -> None:
     data = {"exchange": "HOSE", "symbol": "FPT", "name": "FPT", "overview": ""}
     data["unexpected"] = "ignored"
     data[field] = value
@@ -375,9 +361,7 @@ def test_symbol_info_rejects_invalid_fields(
         ("close", float("nan"), "finite_number"),
     ],
 )
-def test_stock_quote_rejects_invalid_fields(
-    field: str, value: object, error_type: str
-) -> None:
+def test_stock_quote_rejects_invalid_fields(field: str, value: object, error_type: str) -> None:
     data = {
         "timestamp": datetime(2026, 11, 27, 15, 0),
         "exchange": "HOSE",

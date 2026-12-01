@@ -143,21 +143,15 @@ def test_stdlib_fetch_copies_headers_and_supported_options(
     assert stdlib_opener.open.call_args.kwargs == {"timeout": timeout}
 
 
-@pytest.mark.parametrize(
-    "timeout", [None, 0, -1, "30", True, False, math.nan, math.inf, -math.inf]
-)
-def test_stdlib_fetch_defaults_invalid_timeout(
-    timeout: Any, stdlib_response: addinfourl, stdlib_opener: Mock
-) -> None:
+@pytest.mark.parametrize("timeout", [None, 0, -1, "30", True, False, math.nan, math.inf, -math.inf])
+def test_stdlib_fetch_defaults_invalid_timeout(timeout: Any, stdlib_response: addinfourl, stdlib_opener: Mock) -> None:
     asyncio.run(fetch_url_async(stdlib_response.geturl(), timeout=timeout))
 
     assert stdlib_opener.open.call_args.kwargs == {"timeout": 30}
 
 
 @pytest.mark.parametrize("status", [404, 503])
-def test_stdlib_fetch_returns_http_errors_and_closes_body(
-    status: int, stdlib_opener: Mock
-) -> None:
+def test_stdlib_fetch_returns_http_errors_and_closes_body(status: int, stdlib_opener: Mock) -> None:
     body = BytesIO(b"Upstream error")
     error = HTTPError("https://example.test/quote", status, "Error", Message(), body)
     stdlib_opener.open.side_effect = error
@@ -231,9 +225,7 @@ def test_stdlib_fetch_closes_response_for_unsupported_content_encoding(
 
 
 @pytest.mark.parametrize("allow_redirects", [True, False])
-@pytest.mark.parametrize(
-    "location", ["../quote", "ftp://example.test/quote", "file:///C:/example.txt"]
-)
+@pytest.mark.parametrize("location", ["../quote", "ftp://example.test/quote", "file:///C:/example.txt"])
 def test_stdlib_fetch_follows_or_exposes_redirects(
     allow_redirects: bool, location: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -248,16 +240,12 @@ def test_stdlib_fetch_follows_or_exposes_redirects(
             headers = Message()
             if request.full_url == start:
                 headers["Location"] = location
-                response = addinfourl(
-                    BytesIO(b"Redirect"), headers, request.full_url, code=302
-                )
+                response = addinfourl(BytesIO(b"Redirect"), headers, request.full_url, code=302)
                 response.msg = "Found"
                 responses.append(response)
                 return response
             assert request.full_url == target
-            response = addinfourl(
-                BytesIO(b"Target"), headers, request.full_url, code=200
-            )
+            response = addinfourl(BytesIO(b"Target"), headers, request.full_url, code=200)
             response.msg = "OK"
             responses.append(response)
             return response
@@ -265,9 +253,7 @@ def test_stdlib_fetch_follows_or_exposes_redirects(
     build_opener = urllib_request.build_opener
 
     def create_opener(*handlers) -> urllib_request.OpenerDirector:
-        return build_opener(
-            urllib_request.ProxyHandler({}), MemoryHTTPHandler(), *handlers
-        )
+        return build_opener(urllib_request.ProxyHandler({}), MemoryHTTPHandler(), *handlers)
 
     monkeypatch.setattr(urllib_request, "build_opener", create_opener)
 
@@ -277,9 +263,7 @@ def test_stdlib_fetch_follows_or_exposes_redirects(
         assert result == HttpResponse(status=200, content="Target")
         assert requests == [start, target]
     else:
-        assert result == HttpResponse(
-            status=302, content="Redirect", redirect_url=target
-        )
+        assert result == HttpResponse(status=302, content="Redirect", redirect_url=target)
         assert requests == [start]
     assert all(response.closed for response in responses)
 
@@ -324,9 +308,7 @@ def test_stdlib_fetch_closes_redirect_response_when_body_reading_fails(
     monkeypatch.setattr(
         urllib_request,
         "build_opener",
-        lambda *handlers: build_opener(
-            urllib_request.ProxyHandler({}), MemoryHTTPHandler(), *handlers
-        ),
+        lambda *handlers: build_opener(urllib_request.ProxyHandler({}), MemoryHTTPHandler(), *handlers),
     )
 
     with pytest.raises(OSError) as caught:
@@ -335,9 +317,7 @@ def test_stdlib_fetch_closes_redirect_response_when_body_reading_fails(
     assert stdlib_response.closed
 
 
-@pytest.mark.parametrize(
-    "url", ["file:///C:/example.txt", "ftp://example.test/file", "data:text/plain,text"]
-)
+@pytest.mark.parametrize("url", ["file:///C:/example.txt", "ftp://example.test/file", "data:text/plain,text"])
 def test_stdlib_fetch_rejects_non_http_urls(url: str) -> None:
     with pytest.raises(ValueError, match="HTTP or HTTPS"):
         asyncio.run(fetch_url_async(url))
@@ -429,9 +409,7 @@ def test_fetch_copies_supported_kwargs(
     "value",
     [None, 0, -1, "5", True, False, (1, 2), math.nan, math.inf, -math.inf],
 )
-def test_fetch_defaults_invalid_timeout(
-    option: str, value: Any, response: Response, scraper: Mock
-) -> None:
+def test_fetch_defaults_invalid_timeout(option: str, value: Any, response: Response, scraper: Mock) -> None:
     kwargs = {"connect_timeout": 2, "read_timeout": 10, option: value}
 
     asyncio.run(fetch_url_cloudscraper_async(response.url, scraper, **kwargs))
@@ -463,11 +441,7 @@ def test_fetch_resolves_unfollowed_redirect_target(
     if location is not None:
         response.headers["location"] = location
 
-    result = asyncio.run(
-        fetch_url_cloudscraper_async(
-            "https://example.test/start", scraper, allow_redirects=False
-        )
-    )
+    result = asyncio.run(fetch_url_cloudscraper_async("https://example.test/start", scraper, allow_redirects=False))
 
     assert result.status == status
     assert result.redirect_url == expected
@@ -569,26 +543,18 @@ def test_fetch_playwright_returns_rendered_content(
 ) -> None:
     playwright_response.status = status
 
-    result = asyncio.run(
-        fetch_url_playwright_async(playwright_response.url, playwright_browser)
-    )
+    result = asyncio.run(fetch_url_playwright_async(playwright_response.url, playwright_browser))
 
-    assert result == HttpResponse(
-        status=status, content="<html><body>Rendered quote</body></html>"
-    )
+    assert result == HttpResponse(status=status, content="<html><body>Rendered quote</body></html>")
     playwright_browser.new_context.assert_awaited_once_with()
-    playwright_page.goto.assert_awaited_once_with(
-        playwright_response.url, timeout=30_000
-    )
+    playwright_page.goto.assert_awaited_once_with(playwright_response.url, timeout=30_000)
     playwright_page.content.assert_awaited_once_with()
     playwright_response.text.assert_not_called()
     playwright_context.close.assert_awaited_once_with()
     playwright_browser.close.assert_not_called()
 
 
-def test_fetch_playwright_copies_supported_kwargs(
-    playwright_page: Mock, playwright_browser: Mock
-) -> None:
+def test_fetch_playwright_copies_supported_kwargs(playwright_page: Mock, playwright_browser: Mock) -> None:
     context_options = {
         "extra_http_headers": {"Accept": "text/html"},
         "user_agent": "vfinance-tests",
@@ -607,48 +573,28 @@ def test_fetch_playwright_copies_supported_kwargs(
         "unknown_option": "ignored",
     }
 
-    asyncio.run(
-        fetch_url_playwright_async(
-            "https://example.test/quote", playwright_browser, **kwargs
-        )
-    )
+    asyncio.run(fetch_url_playwright_async("https://example.test/quote", playwright_browser, **kwargs))
 
     playwright_browser.new_context.assert_awaited_once_with(**context_options)
-    playwright_page.goto.assert_awaited_once_with(
-        "https://example.test/quote", **navigation_options
-    )
+    playwright_page.goto.assert_awaited_once_with("https://example.test/quote", **navigation_options)
 
 
 @pytest.mark.parametrize("timeout", [0, 500, 1_250.5])
 def test_fetch_playwright_accepts_timeout(
     timeout: int | float, playwright_page: Mock, playwright_browser: Mock
 ) -> None:
-    asyncio.run(
-        fetch_url_playwright_async(
-            "https://example.test", playwright_browser, timeout=timeout
-        )
-    )
+    asyncio.run(fetch_url_playwright_async("https://example.test", playwright_browser, timeout=timeout))
 
-    playwright_page.goto.assert_awaited_once_with(
-        "https://example.test", timeout=timeout
-    )
+    playwright_page.goto.assert_awaited_once_with("https://example.test", timeout=timeout)
 
 
-@pytest.mark.parametrize(
-    "timeout", [None, -1, True, False, "30", (1, 2), math.nan, math.inf, -math.inf]
-)
+@pytest.mark.parametrize("timeout", [None, -1, True, False, "30", (1, 2), math.nan, math.inf, -math.inf])
 def test_fetch_playwright_defaults_invalid_timeout(
     timeout: Any, playwright_page: Mock, playwright_browser: Mock
 ) -> None:
-    asyncio.run(
-        fetch_url_playwright_async(
-            "https://example.test", playwright_browser, timeout=timeout
-        )
-    )
+    asyncio.run(fetch_url_playwright_async("https://example.test", playwright_browser, timeout=timeout))
 
-    playwright_page.goto.assert_awaited_once_with(
-        "https://example.test", timeout=30_000
-    )
+    playwright_page.goto.assert_awaited_once_with("https://example.test", timeout=30_000)
 
 
 @pytest.mark.parametrize(
@@ -670,9 +616,7 @@ def test_fetch_playwright_resolves_pending_redirect(
     playwright_response.status = status
     playwright_response.headers = {"location": location}
 
-    result = asyncio.run(
-        fetch_url_playwright_async("https://example.test/start", playwright_browser)
-    )
+    result = asyncio.run(fetch_url_playwright_async("https://example.test/start", playwright_browser))
 
     assert result.status == status
     assert result.redirect_url == expected
@@ -717,9 +661,7 @@ def test_fetch_playwright_propagates_errors(
     methods[stage].side_effect = error
 
     with pytest.raises(type(error)) as caught:
-        asyncio.run(
-            fetch_url_playwright_async("https://example.test", playwright_browser)
-        )
+        asyncio.run(fetch_url_playwright_async("https://example.test", playwright_browser))
 
     assert caught.value is error
     if stage == "new_context":
@@ -735,9 +677,7 @@ def test_fetch_playwright_closes_context_on_cancellation(
     playwright_page.goto.side_effect = asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(
-            fetch_url_playwright_async("https://example.test", playwright_browser)
-        )
+        asyncio.run(fetch_url_playwright_async("https://example.test", playwright_browser))
 
     playwright_context.close.assert_awaited_once_with()
     playwright_browser.close.assert_not_called()
