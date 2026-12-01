@@ -77,9 +77,7 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
     return None
 
 
-async def get_info_multi(
-    tickers: list[str], **kwargs: object
-) -> dict[str, models.SymbolInfo]:
+async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, models.SymbolInfo]:
     """Retrieve multiple VN stock symbol profiles from DNSE/Entrade API.
 
     Args:
@@ -335,9 +333,7 @@ def _get_quote_price(value: object, field: str) -> float:
     return price
 
 
-async def get_history(
-    ticker: str, num_days: int = 30
-) -> list[models.StockQuote] | None:
+async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote] | None:
     """Retrieve daily VN stock quotes from DNSE/Entrade API for a recent period.
 
     Args:

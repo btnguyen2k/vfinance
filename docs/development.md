@@ -174,6 +174,15 @@ Other HTTP failures raise `RuntimeError`; normalization, JSON parsing, profile
 validation, and transport exceptions propagate unchanged. The JSON uses
 `gicsIndustryGroup` and `gicsIndustryGroupSlug` for the group fields.
 
+`vfinance._dnse.get_info_multi(tickers)` uses the same profile parser for bulk
+lookups. It skips malformed entries in the input list, normalizes and de-duplicates
+symbols, and requests up to 20 symbols per call. Missing symbols are omitted.
+Results are keyed by bare code unless `return_full_ticker` is supplied, regardless
+of its value; that option uses the reported `EXCHANGE:CODE`, not the input prefix.
+An HTTP error stops further requests and returns the profiles already collected,
+or `{}` when none have been collected. Network, decoding, and profile validation
+exceptions propagate, as does cancellation.
+
 The public `vfinance.stocks.get_info` wrapper also returns `None` for ordinary
 lookup errors, including non-string input, HTTP failures, and transport/parsing
 failures, and logs the ticker, exception type and message, and original traceback
