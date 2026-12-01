@@ -11,8 +11,8 @@ Fetch Vietnam stock market data from public sources.
 | **Symbol information** | Research stocks and ETFs with profiles, exchanges, instrument types, indices, and industries. |
 | **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
-| **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                      |
-| **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                  |
+| **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                       |
+| **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                   |
 
 ## Usage
 
