@@ -88,10 +88,11 @@ dependencies of people installing the published package.
 `vfinance.models`, populated with DNSE/Entrade profiles for company stocks and
 other instruments such as ETFs. It accepts `CODE`, `EXCHANGE:CODE`, or `CODE.VN`,
 ignoring case and surrounding whitespace.
+The `CODE.VN` form is supported for compatibility with yfinance inputs.
 These forms cannot be combined: `EXCHANGE:CODE.VN` is invalid. Codes may contain
 single dots between nonempty alphanumeric parts, such as `ABC.Z`; `ABC.Z.VN`
-and `HOSE:ABC.Z` both identify `ABC.Z`. Extracted codes must not end with `.VN`,
-so repeated suffixes such as `ABC.VN.VN` are invalid. Other dotted endings, such
+and `HOSE:ABC.Z` both identify `ABC.Z`. Repeated input suffixes, such as
+`ABC.VN.VN`, are invalid. Other dotted endings, such
 as `.US`, remain part of the code rather than being treated as country suffixes.
 `vfinance.utils.normalize_ticker` exposes the same uppercase code extraction
 for reuse. Prefixes are discarded rather than validated against the source;
@@ -344,6 +345,10 @@ cancellation propagate as in the private quote adapter.
 The adapter requests `/chart-api/symbols?type=<CODE>` and returns the supplied
 symbols in response order without filtering.
 
+The public wrapper normalizes each returned symbol with `utils.normalize_ticker`
+before caching it. Results contain uppercase bare ticker codes, such as
+`["BID", "CTG"]`. Internal dots, reported order, and duplicates are preserved.
+
 Non-empty lists are cached in `INDEX-MEMBERS`, keyed by the stripped uppercase
 index code. `VN30`, `VN100`, and `HNX30` use 604800 seconds (7 days); the other
 supported lists use 86400 seconds (24 hours). Reads do not renew expiry, and
@@ -351,9 +356,9 @@ every public call returns a fresh list to protect cached membership from mutatio
 
 The adapter returns `[]` for unsupported codes, empty membership, and
 transport/HTTP/decoding errors. Empty results are not cached, so failures can be
-retried immediately. Unexpected wrapper errors, including non-string input, are
-logged with the original index code and traceback and return `[]` unless the
-presence-based `raise_on_error` keyword is supplied. Other keywords are ignored,
+retried immediately. Wrapper errors, including non-string input and malformed
+member tickers, are logged with the original index code and traceback and return
+`[]` unless the presence-based `raise_on_error` keyword is supplied. Other keywords are ignored,
 and cancellation propagates without failure logging, as in `vfinance.stocks`.
 The option does not turn the adapter's empty results into exceptions.
 
@@ -377,7 +382,8 @@ and invalid symbol lists return `[]`; cancellation propagates unchanged.
 industry-group name, then a lowercase hyphen-separated slug. ASCII and Unicode
 punctuation become word separators, repeated whitespace is collapsed, and
 Vietnamese accents are retained. The resolved slug is passed to the private
-sector adapter.
+sector adapter. Returned symbols are normalized to the same uppercase bare
+ticker-code format as public index membership before caching.
 
 Non-empty results are cached in `SECTOR-MEMBERS` for 604800 seconds (7 days),
 keyed by the resolved slug so name and slug variants share membership. Every call

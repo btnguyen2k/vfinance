@@ -23,13 +23,13 @@ def lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 @pytest.mark.parametrize("index_code", ["VN30", "VN100", "HNX30", "VNIndex", "HOSE", "HNX", "UPCOM"])
 def test_get_index_members_shares_cache_for_normalized_codes(index_code: str, lookup: AsyncMock) -> None:
-    members = ["CTG", "BID"]
+    members = ["hose:ctg", " BID.VN ", "upcom:abc.z"]
     lookup.return_value = members
     first_code = f" {index_code.lower()} "
 
     for code in [first_code, index_code.upper(), index_code]:
         result = asyncio.run(indices.get_index_members(code))
-        assert result == members
+        assert result == ["CTG", "BID", "ABC.Z"]
         assert result is not members
 
     lookup.assert_awaited_once_with(first_code)
@@ -186,7 +186,7 @@ def test_get_index_members_delegates_to_the_http_backed_adapter(
     transport = AsyncMock(
         return_value=HttpResponse(
             status=200,
-            content=json.dumps({"symbols": members, "total": len(members)}),
+            content=json.dumps({"symbols": ["hose:ctg", "bid.VN"], "total": len(members)}),
         )
     )
     monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
@@ -263,9 +263,11 @@ def sector_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 def test_get_sector_members_shares_cache_for_normalized_names_and_slugs(
     sector: str, slug: str, sector_lookup: AsyncMock
 ) -> None:
+    sector_lookup.return_value = [" HOSE:bid ", "acb.vn", "upcom:abc.z"]
+
     for value in [sector, slug]:
         result = asyncio.run(indices.get_sector_members(value, unrelated=True))
-        assert result == ["BID", "ACB"]
+        assert result == ["BID", "ACB", "ABC.Z"]
         assert result is not sector_lookup.return_value
 
     sector_lookup.assert_awaited_once_with(slug)
@@ -433,7 +435,7 @@ def test_get_sector_members_delegates_to_the_adapter_and_retries_failures(
     transport = AsyncMock(
         side_effect=[
             failure,
-            HttpResponse(status=200, content=json.dumps({"symbols": members})),
+            HttpResponse(status=200, content=json.dumps({"symbols": ["hose:bid", "acb.vn"]})),
         ]
     )
     monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
@@ -443,3 +445,39 @@ def test_get_sector_members_delegates_to_the_adapter_and_retries_failures(
     assert asyncio.run(indices.get_sector_members("ngan-hang")) == members
     assert transport.await_count == 2
     transport.assert_awaited_with("https://api.dnse.com.vn/market-api/gics/sectors/ngan-hang")
+
+
+@pytest.mark.parametrize(
+    ("method_name", "identifier"),
+    [("get_index_members", "VN30"), ("get_sector_members", "ngan-hang")],
+)
+def test_get_members_rejects_malformed_tickers_without_caching(
+    method_name: str, identifier: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookup = AsyncMock(side_effect=[["HOSE:BID", "INVALID,TICKER"], ["BID.VN"]])
+    monkeypatch.setattr(indices._dnse, method_name, lookup)
+    monkeypatch.setattr(indices._dnse, "DNSE_GICS_SECTORS", {"BANKING": "ngan-hang"})
+    get_members = getattr(indices, method_name)
+
+    assert asyncio.run(get_members(identifier)) == []
+    assert asyncio.run(get_members(identifier)) == ["BID"]
+    assert lookup.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("method_name", "identifier"),
+    [("get_index_members", "VN30"), ("get_sector_members", "ngan-hang")],
+)
+def test_get_members_raises_for_malformed_tickers_when_keyword_is_supplied(
+    method_name: str, identifier: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookup = AsyncMock(side_effect=[["HOSE:BID", "INVALID,TICKER"], ["BID.VN"]])
+    monkeypatch.setattr(indices._dnse, method_name, lookup)
+    monkeypatch.setattr(indices._dnse, "DNSE_GICS_SECTORS", {"BANKING": "ngan-hang"})
+    get_members = getattr(indices, method_name)
+
+    with pytest.raises(ValueError):
+        asyncio.run(get_members(identifier, raise_on_error=False))
+
+    assert asyncio.run(get_members(identifier)) == ["BID"]
+    assert lookup.await_count == 2

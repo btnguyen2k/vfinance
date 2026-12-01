@@ -4,7 +4,7 @@ import logging
 import string
 import unicodedata
 
-from . import _cache, _dnse
+from . import _cache, _dnse, utils
 
 __all__ = ["get_index_members", "get_sector_members"]
 
@@ -17,25 +17,26 @@ _SECTOR_CACHE_TTL = 7 * 24 * 60 * 60
 
 
 async def get_index_members(index_code: str, **kwargs: object) -> list[str]:
-    """Retrieve the member symbols of a VN index or exchange list.
+    """Retrieve bare ticker codes for members of a VN index or exchange list.
 
     Args:
-        index_code (str): VN30, VN100, HNX30, VNIndex, HOSE, HNX, or UPCOM.
-            Case and surrounding whitespace are ignored. Stock ticker
-            prefixes and suffixes, such as HOSE:VN30 or VN30.VN, are unsupported.
+        index_code (str): One of VN30, VN100, HNX30, VNIndex, HOSE, HNX, or UPCOM.
+            Matching is case-insensitive and ignores surrounding whitespace.
         **kwargs (object): Optional lookup preferences. Supported option:
             raise_on_error (object): Supplying this keyword requests re-raising
-                unexpected exceptions instead of an empty list, regardless
+                input or lookup exceptions instead of an empty list, regardless
                 of its value. Other keywords are ignored.
 
     Returns:
-        list[str]: A new list of member symbols in their reported order.
-            Unsupported codes and unavailable membership return an empty
-            list. Non-string input and unexpected failures also return an
-            empty list unless raise_on_error is supplied.
+        list[str]: A new list of uppercase bare ticker codes, such as
+            ["BID", "CTG"], in their reported order.
+            Unsupported codes and unavailable membership return [].
+            Non-string input, malformed member tickers, and other failures
+            also return [] unless raise_on_error is supplied.
 
     Raises:
         TypeError: index_code is not a string and raise_on_error is supplied.
+        ValueError: A member ticker is malformed and raise_on_error is supplied.
         Exception: Another failure occurs and raise_on_error is supplied.
             The original exception is raised.
         asyncio.CancelledError: The task awaiting this lookup is canceled.
@@ -47,11 +48,12 @@ async def get_index_members(index_code: str, **kwargs: object) -> list[str]:
         if not isinstance(index_code, str):
             raise TypeError("index_code must be a string")
         key = index_code.strip().upper()
-        members = _cache.get(_MEMBERS_CACHE_DOMAIN, key)
-        if members is not None:
-            return list(members)
+        cached_members: list[str] | None = _cache.get(_MEMBERS_CACHE_DOMAIN, key)
+        if cached_members is not None:
+            return list(cached_members)
 
         members = await _dnse.get_index_members(index_code)
+        members = [utils.normalize_ticker(symbol) for symbol in members]
         if members:
             ttl = _INDEX_CACHE_TTL if key in {"VN30", "VN100", "HNX30"} else _MEMBERS_CACHE_TTL
             _cache.set(_MEMBERS_CACHE_DOMAIN, key, members, ttl=ttl)
@@ -69,27 +71,26 @@ async def get_index_members(index_code: str, **kwargs: object) -> list[str]:
 
 
 async def get_sector_members(sector: str, **kwargs: object) -> list[str]:
-    """Retrieve the member symbols of a VN market sector.
+    """Retrieve bare ticker codes for members of a VN market sector.
 
     Args:
-        sector (str): Industry-group name or supported sector slug, such as
-            "ngan-hang" or "phan-mem-va-dich-vu". Names ignore case, punctuation,
-            and repeated whitespace; accents are preserved. Slugs ignore case
-            and treat punctuation and whitespace as hyphen separators.
-            Matching names take precedence over slugs.
+        sector (str): Industry-group name, such as "Ngân Hàng", or supported
+            slug, such as "ngan-hang". Names and slugs ignore case.
         **kwargs (object): Optional lookup preferences. Supported option:
             raise_on_error (object): Supplying this keyword requests re-raising
-                unexpected exceptions instead of an empty list, regardless
+                input or lookup exceptions instead of an empty list, regardless
                 of its value. Other keywords are ignored.
 
     Returns:
-        list[str]: A new list of member symbols in their reported order.
-            Unsupported sectors and unavailable membership return an empty
-            list. Non-string input and unexpected failures also return an
-            empty list unless raise_on_error is supplied.
+        list[str]: A new list of uppercase bare ticker codes, such as
+            ["BID", "CTG"], in their reported order.
+            Unsupported sectors and unavailable membership return [].
+            Non-string input, malformed member tickers, and other failures
+            also return [] unless raise_on_error is supplied.
 
     Raises:
         TypeError: sector is not a string and raise_on_error is supplied.
+        ValueError: A member ticker is malformed and raise_on_error is supplied.
         Exception: Another failure occurs and raise_on_error is supplied.
             The original exception is raised.
         asyncio.CancelledError: The task awaiting this lookup is canceled.
@@ -111,6 +112,7 @@ async def get_sector_members(sector: str, **kwargs: object) -> list[str]:
             return list(cached_members)
 
         members = await _dnse.get_sector_members(slug)
+        members = [utils.normalize_ticker(symbol) for symbol in members]
         if members:
             _cache.set(_SECTOR_CACHE_DOMAIN, slug, members, ttl=_SECTOR_CACHE_TTL)
         return list(members)

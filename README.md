@@ -16,8 +16,12 @@ Fetch Vietnam stock market data from public sources.
 
 ## Usage
 
-Stock, index, and sector lookups are asynchronous. Stock tickers can be written as
-`BID`, `HOSE:BID`, or `BID.VN`; case and surrounding whitespace are ignored.
+Stock, index, and sector lookups are asynchronous. Public functions accept stock
+ticker inputs in `CODE`, `EXCHANGE:CODE`, or `CODE.VN` format. The `CODE.VN` form
+is supported for compatibility with yfinance. Case and surrounding whitespace
+are ignored.
+
+Public functions return ticker symbols in `CODE` or `EXCHANGE:CODE` format.
 
 By default, missing data and stock lookup failures return `None`. To receive
 lookup exceptions instead, pass `raise_on_error=True`.
@@ -108,6 +112,7 @@ successful lookup with no quotes in the selected period returns `[]`.
 Use `indices.get_index_members` to retrieve symbols in `VN30`, `VN100`, `HNX30`,
 or `VNIndex`, or explore the exchange-wide `HOSE`, `HNX`, and `UPCOM` lists.
 Index codes ignore case and surrounding whitespace.
+Returned members are uppercase bare ticker codes, such as `["BID", "CTG"]`.
 
 ```python
 import asyncio
@@ -136,6 +141,7 @@ may include other listed instruments, not only stocks.
 Use `indices.get_sector_members` to build industry-focused watchlists. Pass an
 industry-group name or a sector slug, such as `ngan-hang` for banking. Case,
 punctuation, and repeated whitespace are normalized.
+Returned members use the same bare ticker-code format, such as `["BID", "CTG"]`.
 
 ```python
 import asyncio
