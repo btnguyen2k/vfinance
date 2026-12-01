@@ -6,7 +6,13 @@ from datetime import datetime, timedelta, timezone
 
 from . import _utils, models, utils
 
-__all__ = ["get_info", "get_quote", "get_history", "get_index_members"]
+__all__ = [
+    "get_info",
+    "get_info_multi",
+    "get_quote",
+    "get_history",
+    "get_index_members",
+]
 
 _BASE_URL = "https://api.dnse.com.vn/"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
@@ -67,28 +73,111 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
         if entry_symbol.upper() != symbol:
             continue
 
-        exchange = _get_text(entry, "floor")
-        name = _get_text(entry, "companyName")
-        if not exchange or not exchange.strip() or not name or not name.strip():
-            raise ValueError("DNSE ticker entry is missing its exchange or name")
-        symbol_type = _get_text(entry, "type")
-        index_code = _get_text(entry, "indexCode")
-        return models.SymbolInfo(
-            exchange=exchange.upper(),
-            symbol=symbol,
-            name=name,
-            overview="",
-            english_name=_get_text(entry, "companyNameEng"),
-            short_name=_get_text(entry, "shortName"),
-            symbol_type=symbol_type.upper() if symbol_type is not None else None,
-            index_code=index_code.upper() if index_code is not None else None,
-            industry=_get_text(entry, "gicsIndustry"),
-            sub_industry=_get_text(entry, "gicsSubIndustry"),
-            sector=_get_text(entry, "gicsSector"),
-            industry_group=_get_text(entry, "gicsIndustryGroup"),
-            industry_group_slug=_get_text(entry, "gicsIndustryGroupSlug"),
-        )
+        return _parse_symbol_info(entry, symbol)
     return None
+
+
+async def get_info_multi(
+    tickers: list[str], **kwargs: object
+) -> dict[str, models.SymbolInfo]:
+    """Retrieve multiple VN stock symbol profiles from DNSE/Entrade API.
+
+    Args:
+        tickers (list[str]): Tickers in the CODE, EXCHANGE:CODE, or CODE.VN
+            formats accepted by get_info, such as BID, HOSE:BID, or BID.VN.
+            Case and surrounding whitespace are ignored. Invalid entries,
+            including non-strings, are skipped; duplicate normalized symbols
+            are requested only once.
+        **kwargs (object): Optional lookup preferences. Supported option:
+            return_full_ticker (object): Supplying this keyword uses uppercase
+                EXCHANGE:CODE keys, regardless of its value. The exchange is
+                the reported listing venue, not the input prefix. Without this
+                keyword, keys are uppercase bare codes. Other keywords are ignored.
+
+    Returns:
+        dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles,
+            omitting missing symbols. Empty or entirely invalid input returns
+            an empty dict without a request. Requests use batches of at most
+            20 symbols. An HTTP error stops the lookup and returns profiles
+            collected from earlier batches, or an empty dict if none succeeded.
+
+    Raises:
+        TypeError: tickers is not a list.
+        json.JSONDecodeError: A successful HTTP response is not valid JSON.
+        ValueError: A response structure or required profile field is invalid,
+            a supplied profile field is not text, or the HTTP content encoding
+            is unsupported.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(tickers, list):
+        raise TypeError("tickers must be a list")
+    symbols = []
+    for ticker in tickers:
+        try:
+            symbols.append(utils.normalize_ticker(ticker))
+        except (TypeError, ValueError):
+            continue
+    symbols = list(dict.fromkeys(symbols))
+
+    profiles = {}
+    for start in range(0, len(symbols), 20):
+        batch = symbols[start : start + 20]
+        response = await _utils.fetch_url_async(
+            f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={','.join(batch)}"
+        )
+        if not response.is_successful():
+            return profiles
+
+        payload = json.loads(response.content)
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError("DNSE ticker response must contain a data list")
+        for entry in payload["data"]:
+            if not isinstance(entry, dict):
+                raise ValueError("DNSE ticker entries must be objects")
+            entry_symbol = _get_text(entry, "symbol")
+            if not entry_symbol:
+                raise ValueError("DNSE ticker entry is missing its symbol")
+            symbol = entry_symbol.upper()
+            if symbol not in batch:
+                continue
+            info = _parse_symbol_info(entry, symbol)
+            key = (
+                f"{info.exchange}:{info.symbol}"
+                if "return_full_ticker" in kwargs
+                else info.symbol
+            )
+            profiles[key] = info
+    return profiles
+
+
+def _parse_symbol_info(entry: dict[str, object], symbol: str) -> models.SymbolInfo:
+    exchange = _get_text(entry, "floor")
+    name = _get_text(entry, "companyName")
+    if not exchange or not exchange.strip() or not name or not name.strip():
+        raise ValueError("DNSE ticker entry is missing its exchange or name")
+    symbol_type = _get_text(entry, "type")
+    index_code = _get_text(entry, "indexCode")
+    return models.SymbolInfo(
+        exchange=exchange.upper(),
+        symbol=symbol,
+        name=name,
+        overview="",
+        english_name=_get_text(entry, "companyNameEng"),
+        short_name=_get_text(entry, "shortName"),
+        symbol_type=symbol_type.upper() if symbol_type is not None else None,
+        index_code=index_code.upper() if index_code is not None else None,
+        industry=_get_text(entry, "gicsIndustry"),
+        sub_industry=_get_text(entry, "gicsSubIndustry"),
+        sector=_get_text(entry, "gicsSector"),
+        industry_group=_get_text(entry, "gicsIndustryGroup"),
+        industry_group_slug=_get_text(entry, "gicsIndustryGroupSlug"),
+    )
 
 
 def _get_text(entry: dict[str, object], field: str) -> str | None:
@@ -399,3 +488,25 @@ async def get_index_members(index_code: str) -> list[str]:
     ):
         return []
     return symbols
+
+
+async def get_sector_members(sector_slug: str) -> list[str]:
+    """Retrieve member symbols for a supported VN GICS sector.
+
+    Args:
+        sector_slug (str): A GICS sector slug, such as "information-technology".
+            Case and surrounding whitespace are ignored.
+
+    Returns:
+        list[str]: Member symbols in response order. Returns an empty list for
+            unsupported slugs, non-string input, empty membership, HTTP errors,
+            request or decoding failures, or an invalid symbols list.
+    """
+    # TODO
+    # - fetch the membership from _BASE_URL/market-api/gics/sectors/quan-ly-va-phat-trien-bat-dong-san
+    # - successful response contains a JSON object similar to this: {"name":"Ngân hàng","sectorId":"12","symbols":["ABB","ACB","BAB","BID","BVB","CTG","EIB","HDB","KLB","LPB","MBB","MSB","NAB","NVB","OCB","PCB","PGB","SGB","SHB","SSB","STB","TCB","TPB","VAB","VBB","VCB","VIB","VPB"]}
+    # - return the "symbols" list if it is a list of nonempty strings, otherwise return an empty list
+    # - return empty list if error
+    # - only the following 22 slugs are accepted, lower-cased and whitespace stripped
+
+    pass

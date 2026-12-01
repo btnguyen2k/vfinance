@@ -236,6 +236,224 @@ def test_get_info_propagates_cancellation(transport: AsyncMock) -> None:
         asyncio.run(_dnse.get_info("FPT"))
 
 
+def test_get_info_multi_uses_the_same_profile_mapping_as_single_lookup(
+    transport: AsyncMock,
+) -> None:
+    profile = asyncio.run(_dnse.get_info("FPT"))
+    assert profile is not None
+    transport.reset_mock()
+
+    assert asyncio.run(_dnse.get_info_multi(["FPT", "UNKNOWN"])) == {"FPT": profile}
+    transport.assert_awaited_once_with(
+        "https://api.dnse.com.vn/market-api/tickers?symbol=FPT,UNKNOWN"
+    )
+
+
+def test_get_info_multi_normalizes_filters_and_deduplicates_tickers(
+    transport: AsyncMock,
+) -> None:
+    transport.return_value = HttpResponse(
+        status=200,
+        content=json.dumps(
+            {
+                "data": [
+                    {"symbol": "OTHER"},
+                    {"symbol": "bid", "floor": "hose", "companyName": "BID"},
+                    {"symbol": "abc.z", "floor": "upcom", "companyName": "Example"},
+                ]
+            }
+        ),
+    )
+    tickers = [
+        " hnx:bid ",
+        "BID.VN",
+        "BID",
+        "ABC.Z.VN",
+        "UNKNOWN",
+        "",
+        "HOSE:BID.VN",
+        "BID,OTHER",
+        None,
+        123,
+    ]
+
+    result = asyncio.run(_dnse.get_info_multi(tickers))  # type: ignore[arg-type]
+
+    assert result == {
+        "BID": SymbolInfo(exchange="HOSE", symbol="BID", name="BID", overview=""),
+        "ABC.Z": SymbolInfo(
+            exchange="UPCOM", symbol="ABC.Z", name="Example", overview=""
+        ),
+    }
+    transport.assert_awaited_once_with(
+        "https://api.dnse.com.vn/market-api/tickers?symbol=BID,ABC.Z,UNKNOWN"
+    )
+
+
+@pytest.mark.parametrize("return_full_ticker", [False, None, True])
+def test_get_info_multi_uses_reported_exchange_when_full_ticker_keyword_is_present(
+    return_full_ticker: object, transport: AsyncMock
+) -> None:
+    result = asyncio.run(
+        _dnse.get_info_multi(
+            ["HNX:FPT"],
+            return_full_ticker=return_full_ticker,
+            unrelated=True,
+        )
+    )
+
+    assert set(result) == {"HOSE:FPT"}
+    assert result["HOSE:FPT"].symbol == "FPT"
+    assert result["HOSE:FPT"].exchange == "HOSE"
+    transport.assert_awaited_once_with(
+        "https://api.dnse.com.vn/market-api/tickers?symbol=FPT"
+    )
+
+
+@pytest.mark.parametrize("tickers", [[], ["", "HOSE:FPT.VN"], [None, 123]])
+def test_get_info_multi_returns_empty_without_fetching_for_no_valid_tickers(
+    tickers: list[object], transport: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_info_multi(tickers)) == {}  # type: ignore[arg-type]
+    transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("tickers", [None, "FPT", 123])
+def test_get_info_multi_rejects_non_list_input(
+    tickers: object, transport: AsyncMock
+) -> None:
+    with pytest.raises(TypeError, match="tickers must be a list"):
+        asyncio.run(_dnse.get_info_multi(tickers))  # type: ignore[arg-type]
+
+    transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("count", [20, 21, 41])
+def test_get_info_multi_batches_unique_symbols_in_groups_of_at_most_twenty(
+    count: int, transport: AsyncMock
+) -> None:
+    symbols = [f"S{i}" for i in range(count)]
+    batches = [symbols[start : start + 20] for start in range(0, count, 20)]
+    transport.side_effect = [
+        HttpResponse(
+            status=200,
+            content=json.dumps(
+                {
+                    "data": [
+                        {"symbol": code, "floor": "HOSE", "companyName": code}
+                        for code in batch
+                    ]
+                }
+            ),
+        )
+        for batch in batches
+    ]
+    tickers = [
+        ticker for code in symbols for ticker in (f"hose:{code}", f"{code}.VN")
+    ] + [""]
+
+    result = asyncio.run(_dnse.get_info_multi(tickers))
+
+    assert set(result) == set(symbols)
+    assert all(profile.symbol == code for code, profile in result.items())
+    assert transport.await_args_list == [
+        call(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batch)}")
+        for batch in batches
+    ]
+
+
+@pytest.mark.parametrize("status", [404, 503])
+@pytest.mark.parametrize("earlier_success", [False, True])
+def test_get_info_multi_stops_on_http_error_and_returns_collected_profiles(
+    status: int, earlier_success: bool, transport: AsyncMock
+) -> None:
+    symbols = [f"S{i}" for i in range(41)]
+    records = [
+        {"symbol": code, "floor": "HOSE", "companyName": code} for code in symbols[:20]
+    ]
+    transport.side_effect = (
+        [HttpResponse(status=200, content=json.dumps({"data": records}))]
+        if earlier_success
+        else []
+    ) + [HttpResponse(status=status, content="Upstream error")]
+
+    result = asyncio.run(_dnse.get_info_multi(symbols))
+
+    assert result == (
+        {
+            code: SymbolInfo(exchange="HOSE", symbol=code, name=code, overview="")
+            for code in symbols[:20]
+        }
+        if earlier_success
+        else {}
+    )
+    assert transport.await_count == (2 if earlier_success else 1)
+
+
+@pytest.mark.parametrize(
+    "error", [URLError("Connection failed"), TimeoutError("Request timed out")]
+)
+@pytest.mark.parametrize("earlier_success", [False, True])
+def test_get_info_multi_propagates_original_network_errors(
+    error: Exception, earlier_success: bool, transport: AsyncMock
+) -> None:
+    transport.side_effect = (
+        [
+            HttpResponse(
+                status=200,
+                content=json.dumps(
+                    {"data": [{"symbol": "S0", "floor": "HOSE", "companyName": "S0"}]}
+                ),
+            )
+        ]
+        if earlier_success
+        else []
+    ) + [error]
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_info_multi([f"S{i}" for i in range(21)]))
+
+    assert raised.value is error
+    assert transport.await_count == (2 if earlier_success else 1)
+
+
+@pytest.mark.parametrize(
+    ("content", "error_type"),
+    [
+        ("{invalid", json.JSONDecodeError),
+        (json.dumps({"data": {}}), ValueError),
+        (json.dumps({"data": [None]}), ValueError),
+        (json.dumps({"data": [{"symbol": None}]}), ValueError),
+        (
+            json.dumps(
+                {"data": [{"symbol": "FPT", "floor": "HOSE", "companyName": None}]}
+            ),
+            ValueError,
+        ),
+    ],
+)
+def test_get_info_multi_propagates_response_and_profile_errors(
+    content: str, error_type: type[Exception], transport: AsyncMock
+) -> None:
+    transport.return_value = HttpResponse(status=200, content=content)
+
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_info_multi(["FPT"]))
+
+
+def test_get_info_multi_returns_empty_when_no_symbols_match(
+    transport: AsyncMock,
+) -> None:
+    assert asyncio.run(_dnse.get_info_multi(["UNKNOWN"])) == {}
+
+
+def test_get_info_multi_propagates_cancellation(transport: AsyncMock) -> None:
+    transport.side_effect = asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_dnse.get_info_multi(["FPT"]))
+
+
 @pytest.fixture
 def quote_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
     now = datetime(2026, 11, 30, 10, 30, 0, 654321, tzinfo=_dnse._MARKET_TIMEZONE)
