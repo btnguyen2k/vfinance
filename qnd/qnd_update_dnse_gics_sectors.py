@@ -3,6 +3,7 @@ import json
 import logging
 import string
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from vfinance import _dnse as dnse
@@ -36,8 +37,15 @@ async def main() -> None:
         .parents[1]
         .joinpath("src", "vfinance", "resources", "dnse_gics_sectors.json")
     )
+    resource_data = {
+        "desc": "Mapping industry group name to industry group slug",
+        "timestamp": datetime.now(
+            timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
+        ).isoformat(),
+        "data": dict(sorted(sector_map.items())),
+    }
     resource_path.write_text(
-        json.dumps(sector_map, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        json.dumps(resource_data, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
         newline="\n",
     )

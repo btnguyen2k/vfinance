@@ -42,7 +42,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "for name in dnse.__all__); "
             "assert dnse.DNSE_GICS_SECTORS == json.loads("
             "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
-            ".read_text(encoding='utf-8')); "
+            ".read_text(encoding='utf-8'))['data']; "
             "assert all(getattr(indices, name).__module__ == 'vfinance.indices' "
             "for name in indices.__all__); "
             "assert all(getattr(stocks, name).__module__ == 'vfinance.stocks' "
@@ -80,7 +80,15 @@ def sectors_resource(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_package_loads_sector_resource(sectors_resource: Path) -> None:
     sectors = {"NG\u00c2N H\u00c0NG": "ngan-hang"}
     sectors_resource.write_text(
-        json.dumps(sectors, ensure_ascii=False), encoding="utf-8"
+        json.dumps(
+            {
+                "desc": "Mapping industry group name to industry group slug",
+                "timestamp": "2026-12-01T16:20:23+07:00",
+                "data": sectors,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
     )
 
     reload(vfinance)
@@ -118,6 +126,24 @@ def test_package_uses_empty_sectors_when_resource_cannot_be_parsed(
     ],
 )
 def test_package_uses_empty_sectors_when_resource_is_not_a_valid_mapping(
+    payload: object, sectors_resource: Path
+) -> None:
+    sectors_resource.write_text(json.dumps({"data": payload}), encoding="utf-8")
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        {"desc": "Sector mapping", "timestamp": "2026-12-01T16:20:23+07:00"},
+    ],
+)
+def test_package_uses_empty_sectors_when_resource_has_no_data_mapping(
     payload: object, sectors_resource: Path
 ) -> None:
     sectors_resource.write_text(json.dumps(payload), encoding="utf-8")

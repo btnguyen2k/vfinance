@@ -11,10 +11,13 @@ __all__ = ["__version__"]
 __version__ = version("vfinance")
 
 try:
-    _dnse.DNSE_GICS_SECTORS = json.loads(
+    _sectors_resource = json.loads(
         resources.files("vfinance")
         .joinpath("resources", "dnse_gics_sectors.json")
         .read_text(encoding="utf-8")
+    )
+    _dnse.DNSE_GICS_SECTORS = (
+        _sectors_resource.get("data", {}) if isinstance(_sectors_resource, dict) else {}
     )
     if not isinstance(_dnse.DNSE_GICS_SECTORS, dict) or any(
         not isinstance(name, str)
