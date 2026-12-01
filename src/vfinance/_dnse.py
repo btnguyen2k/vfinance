@@ -1,8 +1,12 @@
 """Private module to fetch VN stock market data from DNSE/Entrade API"""
 
+import asyncio
 import json
+import logging
 import math
+import random
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 
 from . import _utils, models, utils
 
@@ -14,6 +18,7 @@ __all__ = [
     "get_index_members",
 ]
 
+_logger = logging.getLogger(__name__)
 _BASE_URL = "https://api.dnse.com.vn/"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _SECONDS_PER_DAY = 24 * 60 * 60
@@ -77,7 +82,9 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
     return None
 
 
-async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, models.SymbolInfo]:
+async def get_info_multi(
+    tickers: list[str], **kwargs: object
+) -> dict[str, models.SymbolInfo]:
     """Retrieve multiple VN stock symbol profiles from DNSE/Entrade API.
 
     Args:
@@ -86,11 +93,17 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             Case and surrounding whitespace are ignored. Invalid entries,
             including non-strings, are skipped; duplicate normalized symbols
             are requested only once.
-        **kwargs (object): Optional lookup preferences. Supported option:
+        **kwargs (object): Optional lookup preferences. Other keywords are
+            ignored. Supported options:
             return_full_ticker (object): Supplying this keyword uses uppercase
                 EXCHANGE:CODE keys, regardless of its value. The exchange is
                 the reported listing venue, not the input prefix. Without this
-                keyword, keys are uppercase bare codes. Other keywords are ignored.
+                keyword, keys are uppercase bare codes.
+            delay_seconds_between_batch (int | float): Pause endpoint in
+                seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
+                or non-positive values use 0.5. Before another batch, pause for
+                a uniformly random duration between 0.25 seconds and this value.
+                Positive values below 0.25 are used unchanged.
 
     Returns:
         dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles,
@@ -115,6 +128,13 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
     """
     if not isinstance(tickers, list):
         raise TypeError("tickers must be a list")
+    delay = kwargs.get("delay_seconds_between_batch", 0.5)
+    if (
+        isinstance(delay, bool)
+        or not isinstance(delay, (int, float))
+        or not 0 < delay < math.inf
+    ):
+        delay = 0.5
     symbols = []
     for ticker in tickers:
         try:
@@ -126,31 +146,59 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
     profiles = {}
     for start in range(0, len(symbols), 20):
         batch = symbols[start : start + 20]
-        response = await _utils.fetch_url_async(
-            f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={','.join(batch)}"
-        )
-        if not response.is_successful():
-            return profiles
-
-        payload = json.loads(response.content)
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-            raise ValueError("DNSE ticker response must contain a data list")
-        for entry in payload["data"]:
-            if not isinstance(entry, dict):
-                raise ValueError("DNSE ticker entries must be objects")
-            entry_symbol = _get_text(entry, "symbol")
-            if not entry_symbol:
-                raise ValueError("DNSE ticker entry is missing its symbol")
-            symbol = entry_symbol.upper()
-            if symbol not in batch:
-                continue
-            info = _parse_symbol_info(entry, symbol)
-            key = (
-                f"{info.exchange}:{info.symbol}"
-                if "return_full_ticker" in kwargs
-                else info.symbol
+        started = perf_counter()
+        successful = False
+        fetched = 0
+        try:
+            response = await _utils.fetch_url_async(
+                f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={','.join(batch)}"
             )
-            profiles[key] = info
+            if not response.is_successful():
+                return profiles
+
+            payload = json.loads(response.content)
+            if not isinstance(payload, dict) or not isinstance(
+                payload.get("data"), list
+            ):
+                raise ValueError("DNSE ticker response must contain a data list")
+            for entry in payload["data"]:
+                if not isinstance(entry, dict):
+                    raise ValueError("DNSE ticker entries must be objects")
+                entry_symbol = _get_text(entry, "symbol")
+                if not entry_symbol:
+                    raise ValueError("DNSE ticker entry is missing its symbol")
+                symbol = entry_symbol.upper()
+                if symbol not in batch:
+                    continue
+                info = _parse_symbol_info(entry, symbol)
+                key = (
+                    f"{info.exchange}:{info.symbol}"
+                    if "return_full_ticker" in kwargs
+                    else info.symbol
+                )
+                profiles[key] = info
+                fetched += 1
+            successful = True
+        finally:
+            elapsed = perf_counter() - started
+            if successful:
+                _logger.info(
+                    "DNSE ticker batch %d: time_taken=%.3fs, "
+                    "status=successful, fetched=%d, total_fetched=%d/%d",
+                    start // 20 + 1,
+                    elapsed,
+                    fetched,
+                    len(profiles),
+                    len(symbols),
+                )
+            else:
+                _logger.info(
+                    "DNSE ticker batch %d: time_taken=%.3fs, status=error",
+                    start // 20 + 1,
+                    elapsed,
+                )
+        if start + 20 < len(symbols):
+            await asyncio.sleep(random.uniform(0.25, delay))
     return profiles
 
 
@@ -333,7 +381,9 @@ def _get_quote_price(value: object, field: str) -> float:
     return price
 
 
-async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote] | None:
+async def get_history(
+    ticker: str, num_days: int = 30
+) -> list[models.StockQuote] | None:
     """Retrieve daily VN stock quotes from DNSE/Entrade API for a recent period.
 
     Args:

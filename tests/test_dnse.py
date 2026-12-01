@@ -1,7 +1,9 @@
 import asyncio
 import json
+import logging
+import random
 from datetime import datetime, timedelta, tzinfo
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 from urllib.error import URLError
 
 import pytest
@@ -41,6 +43,13 @@ def transport(monkeypatch: pytest.MonkeyPatch, record: dict[str, object]) -> Asy
     )
     monkeypatch.setattr(_dnse._utils, "fetch_url_async", fetch)
     return fetch
+
+
+@pytest.fixture
+def batch_sleep(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return sleep
 
 
 @pytest.mark.parametrize("ticker", ["fpt", " HOSE:Fpt ", "FPT.vn"])
@@ -312,10 +321,11 @@ def test_get_info_multi_uses_reported_exchange_when_full_ticker_keyword_is_prese
 
 @pytest.mark.parametrize("tickers", [[], ["", "HOSE:FPT.VN"], [None, 123]])
 def test_get_info_multi_returns_empty_without_fetching_for_no_valid_tickers(
-    tickers: list[object], transport: AsyncMock
+    tickers: list[object], transport: AsyncMock, batch_sleep: AsyncMock
 ) -> None:
     assert asyncio.run(_dnse.get_info_multi(tickers)) == {}  # type: ignore[arg-type]
     transport.assert_not_awaited()
+    batch_sleep.assert_not_awaited()
 
 
 @pytest.mark.parametrize("tickers", [None, "FPT", 123])
@@ -330,7 +340,7 @@ def test_get_info_multi_rejects_non_list_input(
 
 @pytest.mark.parametrize("count", [20, 21, 41])
 def test_get_info_multi_batches_unique_symbols_in_groups_of_at_most_twenty(
-    count: int, transport: AsyncMock
+    count: int, transport: AsyncMock, batch_sleep: AsyncMock
 ) -> None:
     symbols = [f"S{i}" for i in range(count)]
     batches = [symbols[start : start + 20] for start in range(0, count, 20)]
@@ -360,12 +370,183 @@ def test_get_info_multi_batches_unique_symbols_in_groups_of_at_most_twenty(
         call(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batch)}")
         for batch in batches
     ]
+    assert batch_sleep.await_count == len(batches) - 1
+
+
+def test_get_info_multi_logs_each_batch_duration_counts_and_overall_progress(
+    transport: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transport.side_effect = [
+        HttpResponse(
+            status=200,
+            content=json.dumps(
+                {
+                    "data": [
+                        {"symbol": code, "floor": "HOSE", "companyName": code}
+                        for code in batch
+                    ]
+                }
+            ),
+        )
+        for batch in [["S0", "S1"], ["S20"]]
+    ]
+    monkeypatch.setattr(
+        _dnse, "perf_counter", Mock(side_effect=[10.0, 10.2, 20.0, 20.3])
+    )
+    caplog.set_level(logging.INFO, logger="vfinance._dnse")
+
+    tickers = [f"S{i}" for i in range(21)] + ["S0.VN", " hose:s1 ", ""]
+    asyncio.run(_dnse.get_info_multi(tickers))
+
+    records = [record for record in caplog.records if record.name == "vfinance._dnse"]
+    assert len(records) == 2
+    for record, batch, duration, count, cumulative in zip(
+        records, [1, 2], ["0.200s", "0.300s"], [2, 1], [2, 3], strict=True
+    ):
+        assert record.levelno == logging.INFO
+        message = record.getMessage()
+        assert f"batch {batch}" in message
+        assert f"time_taken={duration}" in message
+        assert "status=successful" in message
+        assert f", fetched={count}, " in message
+        assert f"total_fetched={cumulative}/21" in message
+
+
+@pytest.mark.parametrize(
+    ("outcome", "error_type"),
+    [
+        (HttpResponse(status=503, content="Unavailable"), None),
+        (URLError("Connection failed"), URLError),
+        (HttpResponse(status=200, content="{invalid"), json.JSONDecodeError),
+    ],
+)
+def test_get_info_multi_logs_failed_batches_without_a_fetched_count(
+    outcome: HttpResponse | Exception,
+    error_type: type[Exception] | None,
+    transport: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transport.side_effect = [outcome]
+    monkeypatch.setattr(_dnse, "perf_counter", Mock(side_effect=[10.0, 10.25]))
+    caplog.set_level(logging.INFO, logger="vfinance._dnse")
+
+    if error_type is None:
+        assert asyncio.run(_dnse.get_info_multi(["BID"])) == {}
+    else:
+        with pytest.raises(error_type):
+            asyncio.run(_dnse.get_info_multi(["BID"]))
+
+    (record,) = [record for record in caplog.records if record.name == "vfinance._dnse"]
+    assert record.levelno == logging.INFO
+    message = record.getMessage()
+    assert "time_taken=0.250s" in message
+    assert "status=error" in message
+    assert "fetched=" not in message
+
+
+@pytest.mark.parametrize("delay", [2, 0.75, 0.25, 0.1])
+def test_get_info_multi_uses_valid_batch_delay(
+    delay: int | float,
+    transport: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport.return_value = HttpResponse(status=200, content='{"data": []}')
+    jitter = (0.25 + delay) / 2
+    uniform = Mock(return_value=jitter)
+    monkeypatch.setattr(random, "uniform", uniform)
+
+    asyncio.run(
+        _dnse.get_info_multi(
+            [f"S{i}" for i in range(21)], delay_seconds_between_batch=delay
+        )
+    )
+
+    uniform.assert_called_once_with(0.25, delay)
+    batch_sleep.assert_awaited_once_with(jitter)
+
+
+@pytest.mark.parametrize(
+    "delay", [None, "1", False, True, 0, -1, float("nan"), float("inf")]
+)
+def test_get_info_multi_falls_back_to_default_for_invalid_batch_delay(
+    delay: object,
+    transport: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport.return_value = HttpResponse(status=200, content='{"data": []}')
+    uniform = Mock(return_value=0.4)
+    monkeypatch.setattr(random, "uniform", uniform)
+
+    asyncio.run(
+        _dnse.get_info_multi(
+            [f"S{i}" for i in range(21)], delay_seconds_between_batch=delay
+        )
+    )
+
+    uniform.assert_called_once_with(0.25, 0.5)
+    batch_sleep.assert_awaited_once_with(0.4)
+
+
+def test_get_info_multi_randomizes_pauses_only_between_batches(
+    transport: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport.return_value = HttpResponse(status=200, content='{"data": []}')
+    uniform = Mock(side_effect=[0.3, 0.4])
+    monkeypatch.setattr(random, "uniform", uniform)
+    events = Mock()
+    events.attach_mock(transport, "fetch")
+    events.attach_mock(uniform, "uniform")
+    events.attach_mock(batch_sleep, "sleep")
+    symbols = [f"S{i}" for i in range(41)]
+    batches = [symbols[start : start + 20] for start in range(0, len(symbols), 20)]
+
+    asyncio.run(_dnse.get_info_multi(symbols))
+
+    assert events.mock_calls == [
+        call.fetch(
+            f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[0])}"
+        ),
+        call.uniform(0.25, 0.5),
+        call.sleep(0.3),
+        call.fetch(
+            f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[1])}"
+        ),
+        call.uniform(0.25, 0.5),
+        call.sleep(0.4),
+        call.fetch(
+            f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[2])}"
+        ),
+    ]
+
+
+def test_get_info_multi_propagates_cancellation_during_batch_delay(
+    transport: AsyncMock, batch_sleep: AsyncMock
+) -> None:
+    transport.return_value = HttpResponse(status=200, content='{"data": []}')
+    batch_sleep.side_effect = asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_dnse.get_info_multi([f"S{i}" for i in range(21)]))
+
+    transport.assert_awaited_once()
+    batch_sleep.assert_awaited_once()
 
 
 @pytest.mark.parametrize("status", [404, 503])
 @pytest.mark.parametrize("earlier_success", [False, True])
 def test_get_info_multi_stops_on_http_error_and_returns_collected_profiles(
-    status: int, earlier_success: bool, transport: AsyncMock
+    status: int,
+    earlier_success: bool,
+    transport: AsyncMock,
+    batch_sleep: AsyncMock,
 ) -> None:
     symbols = [f"S{i}" for i in range(41)]
     records = [
@@ -388,6 +569,7 @@ def test_get_info_multi_stops_on_http_error_and_returns_collected_profiles(
         else {}
     )
     assert transport.await_count == (2 if earlier_success else 1)
+    assert batch_sleep.await_count == (1 if earlier_success else 0)
 
 
 @pytest.mark.parametrize(
@@ -395,7 +577,10 @@ def test_get_info_multi_stops_on_http_error_and_returns_collected_profiles(
 )
 @pytest.mark.parametrize("earlier_success", [False, True])
 def test_get_info_multi_propagates_original_network_errors(
-    error: Exception, earlier_success: bool, transport: AsyncMock
+    error: Exception,
+    earlier_success: bool,
+    transport: AsyncMock,
+    batch_sleep: AsyncMock,
 ) -> None:
     transport.side_effect = (
         [
@@ -415,6 +600,7 @@ def test_get_info_multi_propagates_original_network_errors(
 
     assert raised.value is error
     assert transport.await_count == (2 if earlier_success else 1)
+    assert batch_sleep.await_count == (1 if earlier_success else 0)
 
 
 @pytest.mark.parametrize(

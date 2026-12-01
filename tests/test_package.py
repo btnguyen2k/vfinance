@@ -2,8 +2,10 @@ import json
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta, timezone
+from importlib import reload, resources
 from importlib.resources import files
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -59,6 +61,54 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def sectors_resource(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    resource = tmp_path.joinpath("resources", "dnse_gics_sectors.json")
+    resource.parent.mkdir()
+    monkeypatch.setattr(resources, "files", lambda _: tmp_path)
+    monkeypatch.setattr(vfinance, "_DNSE_GICS_SECTORS", vfinance._DNSE_GICS_SECTORS)
+    return resource
+
+
+def test_package_loads_sector_resource(sectors_resource: Path) -> None:
+    sectors_resource.write_text('{"ngan-hang": ["BID"]}', encoding="utf-8")
+
+    reload(vfinance)
+
+    assert vfinance._DNSE_GICS_SECTORS == {"ngan-hang": ["BID"]}
+
+
+def test_package_uses_empty_sectors_when_resource_is_missing(
+    sectors_resource: Path,
+) -> None:
+    reload(vfinance)
+
+    assert vfinance._DNSE_GICS_SECTORS == {}
+
+
+@pytest.mark.parametrize("content", [b"", b"{invalid", b"\xff"])
+def test_package_uses_empty_sectors_when_resource_cannot_be_parsed(
+    content: bytes, sectors_resource: Path
+) -> None:
+    sectors_resource.write_bytes(content)
+
+    reload(vfinance)
+
+    assert vfinance._DNSE_GICS_SECTORS == {}
+
+
+def test_package_uses_empty_sectors_when_resource_is_unreadable(
+    sectors_resource: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        resources, "files", Mock(side_effect=PermissionError("Resource unavailable"))
+    )
+
+    reload(vfinance)
+
+    assert vfinance._DNSE_GICS_SECTORS == {}
 
 
 def test_symbol_info_omits_removed_profile_fields() -> None:

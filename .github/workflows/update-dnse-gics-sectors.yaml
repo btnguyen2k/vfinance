@@ -1,0 +1,79 @@
+name: "Update DNSE GICS Sectors"
+
+on:
+  schedule:
+    # run every Saturday at 00:00 UTC
+    - cron: '0 0 * * 6'
+
+  # Allow manually trigger
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  UpdateDNSEGICSSectors:
+    name: Update DNSE GICS Sectors
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup env
+        run: echo "WORK_BRANCH=update-dnse-gics-sectors-$(date +'%Y%m%d%H')" >> $GITHUB_ENV
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Create new branch
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email ""
+          git checkout -b ${WORK_BRANCH}
+      - name: Sync code to the latest version
+        run: |
+          git pull origin main
+          echo "REFRESH_BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+      - name: Update DNSE GICS Sectors
+        run: |
+          python qnd/qnd_update_dnse_gics_sectors.py
+          git add src/vfinance/resources/dnse_gics_sectors.json
+          if git diff --cached --quiet; then
+            echo "ℹ️ No DNSE GICS sectors changes to commit."
+          else
+            git commit -m "Update DNSE GICS sectors"
+            echo "✅ DNSE GICS sectors updated and committed."
+          fi
+      - name: Push changes
+        run: |
+          if [[ "$(git rev-parse HEAD)" == "$REFRESH_BASE_SHA" ]]; then
+            echo "❌ Nothing to push: no DNSE GICS sectors updates were committed."
+            exit 1
+          fi
+          git push origin "${WORK_BRANCH}"
+          echo "✅ Branch ${WORK_BRANCH} pushed to origin"
+      - name: Create Pull Request
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const {data: pr} = await github.rest.pulls.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: "Update DNSE GICS Sectors",
+              body: "Update DNSE GICS sectors data.",
+              head: "${{ env.WORK_BRANCH }}",
+              base: "main",
+              maintainer_can_modify: true,
+            });
+            console.log("✅ Created PR: ", pr);
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "ci.yaml",
+              ref: "${{ env.WORK_BRANCH }}",
+            });
+            console.log("✅ Dispatched CI for branch: ${{ env.WORK_BRANCH }}");
