@@ -134,10 +134,12 @@ ISO 8601 `timestamp_str`, exchange, symbol, float-valued `market_price`, `open`,
 `high`, and `low` prices, integer `volume`, and an optional float-valued `close`.
 Prices use VND per traded unit; volume counts traded units. All input fields
 except `close` are required. `timestamp_str` is derived automatically from `timestamp`,
-preserving fractional seconds and any timezone offset. Omitting `close` leaves
-it as `None`, indicating trading is ongoing and the closing price is not finalized.
-Like `SymbolInfo`, it is immutable. Timestamp timezone information is preserved.
-Import it from `vfinance.models`, not the package root or an API module.
+using the fixed `YYYY-MM-DDTHH:MM:SS` layout and the original UTC offset, if present.
+Clock fractional seconds are omitted; seconds or fractions in the UTC offset are
+preserved. The original `timestamp` retains its precision and timezone information.
+Omitting `close` leaves it as `None`, indicating trading is ongoing and the closing
+price is not finalized. Like `SymbolInfo`, it is immutable. Import it from
+`vfinance.models`, not the package root or an API module.
 
 Both models inherit from Pydantic v2 `BaseModel`. Constructors use keyword
 arguments and strict type validation; numeric strings and boolean volumes are

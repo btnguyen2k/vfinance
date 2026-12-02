@@ -1,4 +1,10 @@
-"""Private module to fetch VN stock market data from DNSE/Entrade API"""
+"""Private module to fetch VN stock market data from DNSE/Entrade API
+
+Disclaimer:
+    Data is fetched from publicly accessible APIs or links provided by DNSE/Entrade.
+    vfinance is not affiliated with or otherwise associated with DNSE/Entrade
+    and assumes no responsibility for data availability, timeliness, or accuracy.
+"""
 
 import asyncio
 import json
