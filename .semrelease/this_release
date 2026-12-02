@@ -4,3 +4,4 @@
 #!VERSION=0.2.0
 - feat(indices): add VN market index and exchange membership lookup
 - feat(indices): add VN market sector membership lookup
+- feat(stocks): add bulk profile lookup

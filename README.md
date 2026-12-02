@@ -23,8 +23,9 @@ are ignored.
 
 Public functions return ticker symbols in `CODE` or `EXCHANGE:CODE` format.
 
-By default, missing data and stock lookup failures return `None`. To receive
-lookup exceptions instead, pass `raise_on_error=True`.
+By default, single-ticker stock lookups return `None` for unavailable symbols or
+lookup failures. Bulk profile lookups omit unavailable symbols and return `{}`
+on exceptions. Pass `raise_on_error=True` to re-raise lookup exceptions.
 
 ### Research a company's profile
 
@@ -49,6 +50,11 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+Use `await stocks.get_info_multi(["BID", "CTG"])` to research multiple companies
+at once. Results map uppercase ticker codes to profiles by default, with
+unavailable profiles omitted. Supply `include_exchange_prefix` for
+`EXCHANGE:CODE` keys, such as `HOSE:BID`; the keyword's value is ignored.
 
 ### View the latest available quote
 

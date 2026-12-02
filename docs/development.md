@@ -210,6 +210,23 @@ Equivalent ticker formats share a cached profile, and only cache misses reach
 the adapter. Missing symbols and failed lookups are not cached, so they can be
 retried immediately.
 
+`vfinance.stocks.get_info_multi(tickers)` shares this per-symbol cache and TTL
+with `get_info`. It requires a list, skips invalid entries, normalizes and
+de-duplicates valid tickers, and passes only cache misses to
+`vfinance._dnse.get_info_multi`. Each returned profile is cached individually;
+cache hits retain their original expiry. The result is a new dictionary keyed
+by uppercase bare ticker codes by default, merging cached and fetched profiles.
+Supplying `include_exchange_prefix`, regardless of its value, changes the keys
+to `EXCHANGE:CODE` using each profile's reported exchange. Both formats share
+the same bare-code cache keys and expiry; profile values remain unchanged.
+Missing profiles are omitted rather than negatively cached.
+
+Adapter partial results are merged and cached normally. If input processing or
+the adapter raises an exception, the public wrapper logs it and returns `{}`,
+even when some requested profiles were already cached. Supplying
+`raise_on_error`, regardless of its value, re-raises the original exception;
+cancellation propagates without failure logging. Other public kwargs are ignored.
+
 Fetching uses the standard-library HTTP helper and offloads network operations
 from the event loop. No browser installation is needed. Symbol API tests use
 synthetic JSON and mocked transports, not live requests.
