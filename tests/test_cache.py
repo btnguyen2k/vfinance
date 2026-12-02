@@ -209,12 +209,8 @@ def test_setting_without_ttl_removes_a_previous_deadline(clock: Mock) -> None:
     assert _cache.get("profiles", "FPT") == "profile"
 
 
-@pytest.mark.parametrize(
-    "ttl", [0, -1, None, "5", 2.5, float("inf"), float("nan"), True, False]
-)
-def test_non_positive_or_non_integer_ttl_disables_expiry(
-    ttl: object, clock: Mock
-) -> None:
+@pytest.mark.parametrize("ttl", [0, -1, None, "5", 2.5, float("inf"), float("nan"), True, False])
+def test_non_positive_or_non_integer_ttl_disables_expiry(ttl: object, clock: Mock) -> None:
     _cache.set("profiles", "FPT", "profile", ttl=ttl)  # type: ignore[arg-type]
     clock.return_value = 10000.0
 

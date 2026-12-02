@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "vfinance"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fetch Vietnam stock market data from public sources"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,7 +19,7 @@ dependencies = [
     "pydantic>=2.14.0,<3",
 ]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3 :: Only",
@@ -61,6 +61,7 @@ addopts = ["-ra", "--import-mode=importlib"]
 
 [tool.ruff]
 target-version = "py312"
+line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

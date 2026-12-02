@@ -1,6 +1,6 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Actions Status](https://github.com/btnguyen2k/vfinance/workflows/ci/badge.svg)](https://github.com/btnguyen2k/vfinance/actions)
-[![Release](https://img.shields.io/github/release/btnguyen2k/vfinance.svg?style=flat-square)](RELEASE-NOTES.md)
+[![Release](https://img.shields.io/github/release/btnguyen2k/vfinance.svg?style=flat-square)](https://github.com/btnguyen2k/vfinance/blob/main/RELEASE-NOTES.md)
 
 Fetch Vietnam stock market data from public sources.
 
@@ -11,14 +11,21 @@ Fetch Vietnam stock market data from public sources.
 | **Symbol information** | Research stocks and ETFs with profiles, exchanges, instrument types, indices, and industries. |
 | **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
+| **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                       |
+| **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                   |
 
 ## Usage
 
-Stock lookups are asynchronous. Tickers can be written as `BID`, `HOSE:BID`, or
-`BID.VN`; case and surrounding whitespace are ignored.
+Stock, index, and sector lookups are asynchronous. Public functions accept stock
+ticker inputs in `CODE`, `EXCHANGE:CODE`, or `CODE.VN` format. The `CODE.VN` form
+is supported for compatibility with yfinance. Case and surrounding whitespace
+are ignored.
 
-By default, missing data and stock lookup failures return `None`. To receive
-lookup exceptions instead, pass `raise_on_error=True`.
+Public functions return ticker symbols in `CODE` or `EXCHANGE:CODE` format.
+
+By default, single-ticker stock lookups return `None` for unavailable symbols or
+lookup failures. Bulk profile lookups omit unavailable symbols and return `{}`
+on exceptions. Pass `raise_on_error=True` to re-raise lookup exceptions.
 
 ### Research a company's profile
 
@@ -43,6 +50,11 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+Use `await stocks.get_info_multi(["BID", "CTG"])` to research multiple companies
+at once. Results map uppercase ticker codes to profiles by default, with
+unavailable profiles omitted. Supply `include_exchange_prefix` for
+`EXCHANGE:CODE` keys, such as `HOSE:BID`; the keyword's value is ignored.
 
 ### View the latest available quote
 
@@ -100,6 +112,64 @@ History is ordered oldest to newest and covers calendar days, not a fixed number
 of trading sessions. The default window is 30 days, ending before today's
 midnight in Asia/Ho_Chi_Minh; requests are limited to the last five years. A
 successful lookup with no quotes in the selected period returns `[]`.
+
+### Find an index's members
+
+Use `indices.get_index_members` to retrieve symbols in `VN30`, `VN100`, `HNX30`,
+or `VNIndex`, or explore the exchange-wide `HOSE`, `HNX`, and `UPCOM` lists.
+Index codes ignore case and surrounding whitespace.
+Returned members are uppercase bare ticker codes by default, such as
+`["BID", "CTG"]`. Supply `include_exchange_prefix` to return `EXCHANGE:CODE`
+symbols, such as `["HOSE:BID", "HOSE:CTG"]`; the keyword's value is ignored.
+
+```python
+import asyncio
+
+from vfinance import indices
+
+
+async def main() -> None:
+    members = await indices.get_index_members("VN30")
+    if not members:
+        print("Index membership is unavailable.")
+    else:
+        print("VN30 members:", ", ".join(members))
+        print("BID is in VN30:", "BID" in members)
+
+
+asyncio.run(main())
+```
+
+Unsupported codes, unavailable member lists, and unexpected failures return `[]`.
+Pass `raise_on_error=True` to re-raise unexpected exceptions. Exchange-wide lists
+may include other listed instruments, not only stocks.
+
+### Find a sector's members
+
+Use `indices.get_sector_members` to build industry-focused watchlists. Pass an
+industry-group name or a sector slug, such as `ngan-hang` for banking. Case,
+punctuation, and repeated whitespace are normalized.
+Returned members use the same bare ticker-code format, such as `["BID", "CTG"]`.
+
+```python
+import asyncio
+
+from vfinance import indices
+
+
+async def main() -> None:
+    members = await indices.get_sector_members("ngan-hang")
+    if not members:
+        print("Sector membership is unavailable.")
+    else:
+        print("Banking sector:", ", ".join(members))
+
+
+asyncio.run(main())
+```
+
+Unsupported sectors, unavailable member lists, and unexpected failures return `[]`.
+Pass `raise_on_error=True` to re-raise unexpected exceptions.
 
 ### Keep ticker identifiers consistent across datasets
 
@@ -161,7 +231,7 @@ independently before relying on it.
 
 ## License
 
-This package is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
+This package is licensed under the MIT License - see the [LICENSE.md](https://github.com/btnguyen2k/vfinance/blob/main/LICENSE.md) file for details.
 
 ## Contributing & Support
 

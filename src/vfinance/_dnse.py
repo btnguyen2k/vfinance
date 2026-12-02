@@ -1,20 +1,34 @@
-"""Private module to fetch VN stock market data from DNSE/Entrade"""
+"""Private module to fetch VN stock market data from DNSE/Entrade API"""
 
+import asyncio
 import json
+import logging
 import math
+import random
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 
 from . import _utils, models, utils
 
-__all__ = ["get_info", "get_quote", "get_history"]
+__all__ = [
+    "get_info",
+    "get_info_multi",
+    "get_quote",
+    "get_history",
+    "get_index_members",
+    "get_sector_members",
+]
 
+# Map industry-group names to their DNSE sector slugs.
+DNSE_GICS_SECTORS: dict[str, str] = {}
+_logger = logging.getLogger(__name__)
 _BASE_URL = "https://api.dnse.com.vn/"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _SECONDS_PER_DAY = 24 * 60 * 60
 
 
 async def get_info(ticker: str) -> models.SymbolInfo | None:
-    """Retrieve a VN stock symbol profile from DNSE/Entrade.
+    """Retrieve a VN stock symbol profile from DNSE/Entrade API.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -46,9 +60,7 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
     """
     symbol = utils.normalize_ticker(ticker)
 
-    response = await _utils.fetch_url_async(
-        f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={symbol}"
-    )
+    response = await _utils.fetch_url_async(f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={symbol}")
     if response.status == 404:
         return None
     if not response.is_successful():
@@ -67,28 +79,134 @@ async def get_info(ticker: str) -> models.SymbolInfo | None:
         if entry_symbol.upper() != symbol:
             continue
 
-        exchange = _get_text(entry, "floor")
-        name = _get_text(entry, "companyName")
-        if not exchange or not exchange.strip() or not name or not name.strip():
-            raise ValueError("DNSE ticker entry is missing its exchange or name")
-        symbol_type = _get_text(entry, "type")
-        index_code = _get_text(entry, "indexCode")
-        return models.SymbolInfo(
-            exchange=exchange.upper(),
-            symbol=symbol,
-            name=name,
-            overview="",
-            english_name=_get_text(entry, "companyNameEng"),
-            short_name=_get_text(entry, "shortName"),
-            symbol_type=symbol_type.upper() if symbol_type is not None else None,
-            index_code=index_code.upper() if index_code is not None else None,
-            industry=_get_text(entry, "gicsIndustry"),
-            sub_industry=_get_text(entry, "gicsSubIndustry"),
-            sector=_get_text(entry, "gicsSector"),
-            industry_group=_get_text(entry, "gicsIndustryGroup"),
-            industry_group_slug=_get_text(entry, "gicsIndustryGroupSlug"),
-        )
+        return _parse_symbol_info(entry, symbol)
     return None
+
+
+async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, models.SymbolInfo]:
+    """Retrieve multiple VN stock symbol profiles from DNSE/Entrade API.
+
+    Args:
+        tickers (list[str]): Tickers in the CODE, EXCHANGE:CODE, or CODE.VN
+            formats accepted by get_info, such as BID, HOSE:BID, or BID.VN.
+            Case and surrounding whitespace are ignored. Invalid entries,
+            including non-strings, are skipped; duplicate normalized symbols
+            are requested only once.
+        **kwargs (object): Optional lookup preferences. Other keywords are
+            ignored. Supported option:
+            delay_seconds_between_batch (int | float): Pause endpoint in
+                seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
+                or non-positive values use 0.5. Before another batch, pause for
+                a uniformly random duration between 0.25 seconds and this value.
+                Positive values below 0.25 are used unchanged.
+
+    Returns:
+        dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles keyed
+            by uppercase bare ticker codes, omitting missing symbols. Empty or
+            entirely invalid input returns an empty dict without a request.
+            Requests use batches of at most 20 symbols. An HTTP error stops the
+            lookup and returns profiles collected from earlier batches, or an
+            empty dict if none succeeded.
+
+    Raises:
+        TypeError: tickers is not a list.
+        json.JSONDecodeError: A successful HTTP response is not valid JSON.
+        ValueError: A response structure or required profile field is invalid,
+            a supplied profile field is not text, or the HTTP content encoding
+            is unsupported.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(tickers, list):
+        raise TypeError("tickers must be a list")
+    delay = kwargs.get("delay_seconds_between_batch", 0.5)
+    if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 < delay < math.inf:
+        delay = 0.5
+    symbols = []
+    for ticker in tickers:
+        try:
+            symbols.append(utils.normalize_ticker(ticker))
+        except (TypeError, ValueError):
+            continue
+    symbols = list(dict.fromkeys(symbols))
+
+    profiles = {}
+    for start in range(0, len(symbols), 20):
+        batch = symbols[start : start + 20]
+        started = perf_counter()
+        successful = False
+        fetched = 0
+        try:
+            response = await _utils.fetch_url_async(
+                f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={','.join(batch)}"
+            )
+            if not response.is_successful():
+                return profiles
+
+            payload = json.loads(response.content)
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                raise ValueError("DNSE ticker response must contain a data list")
+            for entry in payload["data"]:
+                if not isinstance(entry, dict):
+                    raise ValueError("DNSE ticker entries must be objects")
+                entry_symbol = _get_text(entry, "symbol")
+                if not entry_symbol:
+                    raise ValueError("DNSE ticker entry is missing its symbol")
+                symbol = entry_symbol.upper()
+                if symbol not in batch:
+                    continue
+                profiles[symbol] = _parse_symbol_info(entry, symbol)
+                fetched += 1
+            successful = True
+        finally:
+            elapsed = perf_counter() - started
+            if successful:
+                _logger.info(
+                    "DNSE ticker batch %d: time_taken=%.3fs, status=successful, fetched=%d, total_fetched=%d/%d",
+                    start // 20 + 1,
+                    elapsed,
+                    fetched,
+                    len(profiles),
+                    len(symbols),
+                )
+            else:
+                _logger.info(
+                    "DNSE ticker batch %d: time_taken=%.3fs, status=error",
+                    start // 20 + 1,
+                    elapsed,
+                )
+        if start + 20 < len(symbols):
+            await asyncio.sleep(random.uniform(0.25, delay))
+    return profiles
+
+
+def _parse_symbol_info(entry: dict[str, object], symbol: str) -> models.SymbolInfo:
+    exchange = _get_text(entry, "floor")
+    name = _get_text(entry, "companyName")
+    if not exchange or not exchange.strip() or not name or not name.strip():
+        raise ValueError("DNSE ticker entry is missing its exchange or name")
+    symbol_type = _get_text(entry, "type")
+    index_code = _get_text(entry, "indexCode")
+    return models.SymbolInfo(
+        exchange=exchange.upper(),
+        symbol=symbol,
+        name=name,
+        overview="",
+        english_name=_get_text(entry, "companyNameEng"),
+        short_name=_get_text(entry, "shortName"),
+        symbol_type=symbol_type.upper() if symbol_type is not None else None,
+        index_code=index_code.upper() if index_code is not None else None,
+        industry=_get_text(entry, "gicsIndustry"),
+        sub_industry=_get_text(entry, "gicsSubIndustry"),
+        sector=_get_text(entry, "gicsSector"),
+        industry_group=_get_text(entry, "gicsIndustryGroup"),
+        industry_group_slug=_get_text(entry, "gicsIndustryGroupSlug"),
+    )
 
 
 def _get_text(entry: dict[str, object], field: str) -> str | None:
@@ -99,7 +217,7 @@ def _get_text(entry: dict[str, object], field: str) -> str | None:
 
 
 async def get_quote(ticker: str) -> models.StockQuote | None:
-    """Retrieve a VN stock symbol quote from DNSE/Entrade.
+    """Retrieve a VN stock symbol quote from DNSE/Entrade API.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -146,8 +264,7 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         if start < earliest_start:
             return None
         response = await _utils.fetch_url_async(
-            f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock"
-            f"?symbol={symbol}&resolution=1&from={start}&to={end}"
+            f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock?symbol={symbol}&resolution=1&from={start}&to={end}"
         )
         if response.status == 404:
             return None
@@ -155,13 +272,9 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
             payload = json.loads(response.content)
         except json.JSONDecodeError:
             if not response.is_successful():
-                raise RuntimeError(
-                    f"DNSE quote lookup returned HTTP {response.status}"
-                ) from None
+                raise RuntimeError(f"DNSE quote lookup returned HTTP {response.status}") from None
             raise
-        if not isinstance(payload, dict) or any(
-            field not in payload for field in ("t", "o", "h", "l", "c")
-        ):
+        if not isinstance(payload, dict) or any(field not in payload for field in ("t", "o", "h", "l", "c")):
             return None
         if not response.is_successful():
             raise RuntimeError(f"DNSE quote lookup returned HTTP {response.status}")
@@ -200,9 +313,7 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
     open_price = _get_quote_price(columns[1][0], "o")
     high_price = max(_get_quote_price(value, "h") for value in columns[2])
     low_price = min(_get_quote_price(value, "l") for value in columns[3])
-    close = (
-        _get_quote_price(columns[4][-1], "c") if columns[4][-1] is not None else None
-    )
+    close = _get_quote_price(columns[4][-1], "c") if columns[4][-1] is not None else None
     market_price = close if close is not None else _get_quote_price(columns[1][-1], "o")
     volume = 0
     for value in columns[5]:
@@ -246,10 +357,8 @@ def _get_quote_price(value: object, field: str) -> float:
     return price
 
 
-async def get_history(
-    ticker: str, num_days: int = 30
-) -> list[models.StockQuote] | None:
-    """Retrieve daily VN stock quotes from DNSE/Entrade for a recent period.
+async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote] | None:
+    """Retrieve daily VN stock quotes from DNSE/Entrade API for a recent period.
 
     Args:
         ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
@@ -292,14 +401,11 @@ async def get_history(
     if num_days <= 0:
         num_days = 30
     symbol = utils.normalize_ticker(ticker)
-    today = datetime.now(_MARKET_TIMEZONE).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
+    today = datetime.now(_MARKET_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     end = int(today.timestamp())
     start = end - num_days * _SECONDS_PER_DAY
     response = await _utils.fetch_url_async(
-        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock"
-        f"?symbol={symbol}&resolution=1D&from={start}&to={end}"
+        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock?symbol={symbol}&resolution=1D&from={start}&to={end}"
     )
     if response.status == 404:
         return None
@@ -307,9 +413,7 @@ async def get_history(
         payload = json.loads(response.content)
     except json.JSONDecodeError:
         if not response.is_successful():
-            raise RuntimeError(
-                f"DNSE history lookup returned HTTP {response.status}"
-            ) from None
+            raise RuntimeError(f"DNSE history lookup returned HTTP {response.status}") from None
         raise
     fields = ("t", "o", "h", "l", "c", "v")
     if not isinstance(payload, dict) or any(field not in payload for field in fields):
@@ -354,7 +458,78 @@ async def get_history(
     info = await get_info(symbol)
     if info is None:
         return None
-    return [
-        models.StockQuote(exchange=info.exchange, symbol=symbol, **data)
-        for data in history_data
-    ]
+    return [models.StockQuote(exchange=info.exchange, symbol=symbol, **data) for data in history_data]
+
+
+async def get_index_members(index_code: str) -> list[str]:
+    """Retrieve member symbols for a supported VN index or exchange from DNSE/Entrade API.
+
+    Args:
+        index_code (str): VN30, VN100, HNX30, HOSE, HNX, UPCOM, or VNIndex.
+            Case and surrounding whitespace are ignored.
+
+    Returns:
+        list[str]: Member symbols in response order. Returns an empty list for
+            unsupported codes, non-string input, empty membership, HTTP errors,
+            request or decoding failures, or an invalid symbols list.
+
+    Raises:
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(index_code, str):
+        return []
+    index_code = index_code.strip().upper()
+    if index_code not in {"VN30", "VN100", "HNX30", "HOSE", "HNX", "UPCOM", "VNINDEX"}:
+        return []
+
+    try:
+        response = await _utils.fetch_url_async(f"{_BASE_URL.rstrip('/')}/chart-api/symbols?type={index_code}")
+        if not response.is_successful():
+            return []
+        payload = json.loads(response.content)
+    except Exception:
+        return []
+
+    if not isinstance(payload, dict):
+        return []
+    symbols = payload.get("symbols")
+    if not isinstance(symbols, list) or any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
+        return []
+    return symbols
+
+
+async def get_sector_members(sector_slug: str) -> list[str]:
+    """Retrieve member symbols for a supported VN GICS sector from DNSE/Entrade API.
+
+    Args:
+        sector_slug (str): A supported GICS sector slug, such as "ngan-hang" or
+            "phan-mem-va-dich-vu". Case and surrounding whitespace are ignored.
+
+    Returns:
+        list[str]: Member symbols in response order. Returns an empty list for
+            unsupported slugs, non-string input, empty membership, HTTP errors,
+            request or decoding failures, or an invalid symbols list.
+
+    Raises:
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(sector_slug, str):
+        return []
+    sector_slug = sector_slug.strip().lower()
+    if sector_slug not in DNSE_GICS_SECTORS.values():
+        return []
+
+    try:
+        response = await _utils.fetch_url_async(f"{_BASE_URL.rstrip('/')}/market-api/gics/sectors/{sector_slug}")
+        if not response.is_successful():
+            return []
+        payload = json.loads(response.content)
+    except Exception:
+        return []
+
+    if not isinstance(payload, dict):
+        return []
+    symbols = payload.get("symbols")
+    if not isinstance(symbols, list) or any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
+        return []
+    return symbols

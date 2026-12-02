@@ -83,9 +83,7 @@ class Cache:
         """
         if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size <= 0:
             max_size = _DEFAULT_MAX_SIZE
-        self._cache: cachetools.LRUCache[str, CacheEntry] = cachetools.LRUCache(
-            maxsize=max_size
-        )
+        self._cache: cachetools.LRUCache[str, CacheEntry] = cachetools.LRUCache(maxsize=max_size)
         self._lock = RLock()
 
     def set(self, key: str, value: Any, ttl: int = 0) -> None:

@@ -15,13 +15,13 @@ scheduled payments, and confirmed execution are separate concerns.
 
 ## Sources investigated
 
-| Source | Findings | Recommended role |
-| --- | --- | --- |
-| [VNDIRECT events API](https://api-finfo.vndirect.com.vn/v4/events?size=100&sort=effectiveDate:desc&q=code:FPT~locale:VN) | Unauthenticated HTTP 200 responses returned cash dividends, stock dividends, bonus shares, issuance, meetings, and listing changes. Ticker, locale, type, date filters, and pagination were verified. | Initial structured-data adapter, with explicit coverage limitations. |
-| [DNSE corporate actions](https://developers.dnse.com.vn/docs/dnse/get-corporate-actions/) | The documented `GET /market/corporate-actions` feed excludes past events. | Upcoming/current events, not historical backfill. |
-| [SSI corporate actions](https://developers.ssi.com.vn/docs/api-reference/data-corporateActions) | Documents historical retrieval, pagination, and date windows of at most five days. Requires a Bearer token with `data:corporateActions:get`; an unauthenticated request returned HTTP 401. | Optional authenticated provider. Historical responses were not verified with credentials. |
-| [VSDC announcements](https://vsdc.vn/vi/ad/202790) | Official announcements provide record dates, payment dates, cash amounts, and entitlement ratios. The inspected source is HTML, not a simple history JSON feed. | Authoritative verification and enrichment. |
-| [TCBS legacy dividend endpoint](https://apipubaws.tcbs.com.vn/tcanalysis/v1/ticker/FPT/dividend) | Returned a Cloudflare HTTP 403 in the research environment. | Not a reliable default based on this investigation. |
+| Source                                                                                                                   | Findings                                                                                                                                                                                              | Recommended role                                                                          |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
+| [VNDIRECT events API](https://api-finfo.vndirect.com.vn/v4/events?size=100&sort=effectiveDate:desc&q=code:FPT~locale:VN) | Unauthenticated HTTP 200 responses returned cash dividends, stock dividends, bonus shares, issuance, meetings, and listing changes. Ticker, locale, type, date filters, and pagination were verified. | Initial structured-data adapter, with explicit coverage limitations.                      |
+| [DNSE corporate actions](https://developers.dnse.com.vn/docs/dnse/get-corporate-actions/)                                | The documented `GET /market/corporate-actions` feed excludes past events.                                                                                                                             | Upcoming/current events, not historical backfill.                                         |
+| [SSI corporate actions](https://developers.ssi.com.vn/docs/api-reference/data-corporateActions)                          | Documents historical retrieval, pagination, and date windows of at most five days. Requires a Bearer token with `data:corporateActions:get`; an unauthenticated request returned HTTP 401.            | Optional authenticated provider. Historical responses were not verified with credentials. |
+| [VSDC announcements](https://vsdc.vn/vi/ad/202790)                                                                       | Official announcements provide record dates, payment dates, cash amounts, and entitlement ratios. The inspected source is HTML, not a simple history JSON feed.                                       | Authoritative verification and enrichment.                                                |
+| [TCBS legacy dividend endpoint](https://apipubaws.tcbs.com.vn/tcanalysis/v1/ticker/FPT/dividend)                         | Returned a Cloudflare HTTP 403 in the research environment.                                                                                                                                           | Not a reliable default based on this investigation.                                       |
 
 VNDIRECT responses were checked for FPT, VNM, SHS, QNS, and VND. These samples do
 not establish complete market-wide coverage or a permanent API contract.
@@ -46,15 +46,15 @@ than interpolating unchecked user input.
 
 Observed event codes:
 
-| Code | Observed meaning |
-| --- | --- |
-| `DIVIDEND` | Cash dividend. |
-| `STOCKDIV` | Stock dividend. |
-| `KINDDIV` | Bonus shares. |
-| `ISSUE` | Share issuance; classify as a rights issue only when the details support that interpretation. |
-| `MEETING` | Shareholder meeting. |
-| `LISTED` | Listing/trading changes, including additional shares; not necessarily a new company listing. |
-| `schedDiv`, `schedIssue` | Scheduled/proposed dividends or issuance. |
+| Code                     | Observed meaning                                                                              |
+|--------------------------|-----------------------------------------------------------------------------------------------|
+| `DIVIDEND`               | Cash dividend.                                                                                |
+| `STOCKDIV`               | Stock dividend.                                                                               |
+| `KINDDIV`                | Bonus shares.                                                                                 |
+| `ISSUE`                  | Share issuance; classify as a rights issue only when the details support that interpretation. |
+| `MEETING`                | Shareholder meeting.                                                                          |
+| `LISTED`                 | Listing/trading changes, including additional shares; not necessarily a new company listing.  |
+| `schedDiv`, `schedIssue` | Scheduled/proposed dividends or issuance.                                                     |
 
 Other codes and aliases exist. Preserve the source code rather than silently
 discarding an event whose normalized category is unknown.
