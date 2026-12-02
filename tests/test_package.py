@@ -209,13 +209,30 @@ def test_stock_quote_captures_values_with_an_optional_final_close(
     ("timestamp", "expected"),
     [
         (datetime(2026, 11, 27, 15, 0), "2026-11-27T15:00:00"),
+        (datetime(2026, 11, 27, 15, 0, 0, 654321), "2026-11-27T15:00:00"),
         (
             datetime(2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=-4))),
-            "2026-11-27T15:00:00.654321-04:00",
+            "2026-11-27T15:00:00-04:00",
         ),
+        (
+            datetime(2026, 11, 27, 15, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+            "2026-11-27T15:00:00+05:30",
+        ),
+        (
+            datetime(
+                2026,
+                11,
+                27,
+                15,
+                0,
+                tzinfo=timezone(-timedelta(hours=3, minutes=30, seconds=45, microseconds=123456)),
+            ),
+            "2026-11-27T15:00:00-03:30:45.123456",
+        ),
+        (datetime(9, 1, 2, 3, 4, 5), "0009-01-02T03:04:05"),
     ],
 )
-def test_stock_quote_formats_timestamp_as_iso8601(timestamp: datetime, expected: str) -> None:
+def test_stock_quote_formats_timestamp_to_seconds_with_its_offset(timestamp: datetime, expected: str) -> None:
     quote = StockQuote(
         timestamp=timestamp,
         exchange="HOSE",
@@ -289,6 +306,7 @@ def test_stock_quote_dumps_iso_json_and_validates_round_trip_data() -> None:
 
     assert payload == quote.model_dump(mode="json")
     assert payload["timestamp"] == "2026-11-27T15:00:00.654321+07:00"
+    assert payload["timestamp_str"] == "2026-11-27T15:00:00+07:00"
     assert payload["timestamp_str"] == quote.timestamp_str
     assert payload["close"] is None
     assert restored == quote

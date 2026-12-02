@@ -68,8 +68,8 @@ class StockQuote(BaseModel):
 
     Attributes:
         timestamp (datetime.datetime): Date and time represented by the quote.
-        timestamp_str (str): Derived ISO 8601 representation of timestamp,
-            preserving fractional seconds and any timezone offset.
+        timestamp_str (str): Timestamp formatted as YYYY-MM-DDTHH:MM:SS,
+            followed by its unchanged UTC offset, if present.
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
         symbol (str): Traded instrument's bare CODE, such as FPT.
             Lookup results use uppercase.
@@ -102,5 +102,33 @@ class StockQuote(BaseModel):
     @computed_field
     @property
     def timestamp_str(self) -> str:
-        """Return the quote timestamp in ISO 8601 format."""
-        return self.timestamp.isoformat()
+        """Return YYYY-MM-DDTHH:MM:SS with the timestamp's existing UTC offset."""
+        return self.timestamp.isoformat(timespec="seconds")
+
+
+class CorpAction(BaseModel):
+    """Immutable corporate action details for a Vietnamese market instrument.
+
+    All input fields are required. Undeclared input fields are ignored.
+
+    Attributes:
+        exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
+            Lookup results use uppercase.
+        symbol (str): Bare instrument CODE. Lookup results use uppercase.
+        action_type (str): Type of corporate action, such as DIVIDEND or SPLIT.
+        ex_rights_date (datetime): Date when the corporate action takes effect.
+        ex_rights_date_str (str): Derived ISO 8601 representation of ex_rights_date,
+            resolution to seconds and preserve any timezone offset.
+        record_date (datetime): Date when the corporate action is recorded.
+        record_date_str (str): Derived ISO 8601 representation of record_date,
+            resolution to seconds and preserve any timezone offset.
+        action_date (datetime): Date of the corporate action is executed.
+        action_date_str (str): Derived ISO 8601 representation of action_date,
+            preserving fractional seconds and any timezone offset.
+        url (str): URL to the corporate action announcement or details.
+        title (str): Title of the corporate action announcement or details.
+        amount (float): Amount associated with the corporate action, such as
+            dividend per share or split ratio.
+        ratio (float): Ratio associated with the corporate action, such as
+            split ratio or conversion ratio.
+    """
