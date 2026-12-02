@@ -8,21 +8,27 @@ integration proposals. It is not a list of implemented or unimplemented public
 vfinance functions.
 
 VNDIRECT offers useful anonymous corporate-event, financial, price-history, and
-trading-flow endpoints. DNSE's anonymous website GraphQL supports batched
-snapshots and depth, but requires session-aware handling and field-specific
-units. DNSE OpenAPI is a separate, documented service whose production responses
-were not verified here.
+trading-flow endpoints. DNSE's anonymous website APIs provide per-symbol
+corporate-action history and a market-wide current/upcoming feed. Its website
+GraphQL supports batched snapshots and depth, but requires session-aware handling
+and field-specific units. DNSE OpenAPI is a separate, documented service whose
+production responses were not verified here.
 
 ## Dividend and corporate-action history
 
 The initial findings below are from **2026-11-30**. The extended investigation
-later in this document adds coverage, pagination, date, and unit checks.
+later in this document adds coverage, pagination, date, and unit checks, including
+the **2026-12-02** discovery of DNSE's anonymous corporate-action history route.
 
 ### Recommendation
 
-Start with a private VNDIRECT adapter for structured dividend and corporate-event
-data. Use VSDC or issuer announcements to verify amounts, entitlement ratios, and
-dates that the structured feed does not provide.
+Evaluate DNSE's anonymous `/senses-api/corporate-actions/history` alongside
+VNDIRECT before finalizing the event-history source. The inspected DNSE FPT
+history reached 2007, whereas the inspected dated VNDIRECT sample reached 2022;
+this does not establish complete or interchangeable coverage. VNDIRECT remains
+useful for the structured cash amounts and share ratios already verified. Use
+VSDC or issuer announcements to verify amounts, entitlement ratios, and missing
+dates.
 
 Do not infer corporate actions from price-history gaps, and do not describe the
 result as a complete ledger of dividends actually paid. Source coverage,
@@ -30,13 +36,15 @@ scheduled payments, and confirmed execution are separate concerns.
 
 ### Sources investigated
 
-| Source                                                                                                                   | Findings                                                                                                                                                                                              | Recommended role                                                                          |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
-| [VNDIRECT events API](https://api-finfo.vndirect.com.vn/v4/events?size=100&sort=effectiveDate:desc&q=code:FPT~locale:VN) | Unauthenticated HTTP 200 responses returned cash dividends, stock dividends, bonus shares, issuance, meetings, and listing changes. Ticker, locale, type, date filters, and pagination were verified. | Initial structured-data adapter, with explicit coverage limitations.                      |
-| [DNSE corporate actions](https://developers.dnse.com.vn/docs/dnse/get-corporate-actions/)                                | The documented `GET /market/corporate-actions` feed excludes past events.                                                                                                                             | Upcoming/current events, not historical backfill.                                         |
-| [SSI corporate actions](https://developers.ssi.com.vn/docs/api-reference/data-corporateActions)                          | Documents historical retrieval, pagination, and date windows of at most five days. Requires a Bearer token with `data:corporateActions:get`; an unauthenticated request returned HTTP 401.            | Optional authenticated provider. Historical responses were not verified with credentials. |
-| [VSDC announcements](https://vsdc.vn/vi/ad/202790)                                                                       | Official announcements provide record dates, payment dates, cash amounts, and entitlement ratios. The inspected source is HTML, not a simple history JSON feed.                                       | Authoritative verification and enrichment.                                                |
-| [TCBS legacy dividend endpoint](https://apipubaws.tcbs.com.vn/tcanalysis/v1/ticker/FPT/dividend)                         | Returned a Cloudflare HTTP 403 in the research environment.                                                                                                                                           | Not a reliable default based on this investigation.                                       |
+| Source                                                                                                                   | Findings                                                                                                                                                                                                                       | Recommended role                                                                                     |
+|--------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------|
+| [VNDIRECT events API](https://api-finfo.vndirect.com.vn/v4/events?size=100&sort=effectiveDate:desc&q=code:FPT~locale:VN) | Unauthenticated HTTP 200 responses returned cash dividends, stock dividends, bonus shares, issuance, meetings, and listing changes. Ticker, locale, type, date filters, and pagination were verified.                          | Structured-data candidate, with explicit coverage limitations.                                       |
+| [DNSE website corporate-action history][dnse-website-corporate-history]                                                  | Anonymous `GET /senses-api/corporate-actions/history` supports `symbol`, `page`, and `page_size`. FPT reported 72 events, with inspected records back to 2007; VNM filtering and an empty missing-symbol result were verified. | Additional historical-data candidate; coverage and normalization need comparison with VNDIRECT.      |
+| [DNSE website current/upcoming actions][dnse-website-corporate-actions]                                                  | Anonymous market-wide feed supports `page` and `page_size`; tested company/type filters were ignored. Small pages overlapped, and `total` differed from the returned count.                                                    | Fetch a sufficiently large page and filter locally; do not assume reliable totals or disjoint pages. |
+| [DNSE OpenAPI corporate actions](https://developers.dnse.com.vn/docs/dnse/get-corporate-actions/)                        | The separate documented `GET /market/corporate-actions` feed excludes past events. This restriction does not describe the anonymous website history route.                                                                     | Documented upcoming/current feed; production response not verified.                                  |
+| [SSI corporate actions](https://developers.ssi.com.vn/docs/api-reference/data-corporateActions)                          | Documents historical retrieval, pagination, and date windows of at most five days. Requires a Bearer token with `data:corporateActions:get`; an unauthenticated request returned HTTP 401.                                     | Optional authenticated provider. Historical responses were not verified with credentials.            |
+| [VSDC announcements](https://vsdc.vn/vi/ad/202790)                                                                       | Official announcements provide record dates, payment dates, cash amounts, and entitlement ratios. The inspected source is HTML, not a simple history JSON feed.                                                                | Authoritative verification and enrichment.                                                           |
+| [TCBS legacy dividend endpoint](https://apipubaws.tcbs.com.vn/tcanalysis/v1/ticker/FPT/dividend)                         | Returned a Cloudflare HTTP 403 in the research environment.                                                                                                                                                                    | Not a reliable default based on this investigation.                                                  |
 
 VNDIRECT responses were checked for FPT, VNM, SHS, QNS, and VND. These samples do
 not establish complete market-wide coverage or a permanent API contract.
@@ -69,9 +77,9 @@ Observed event codes, including aliases checked again on 2026-12-02:
 | `KINDDIV`                | Bonus shares.                                                                                 |
 | `ISSUE`                  | Share issuance; classify as a rights issue only when the details support that interpretation. |
 | `MEETING`                | Shareholder meeting.                                                                          |
-| `meetingRight`           | Meeting entitlement/record-date announcement.                                                  |
+| `meetingRight`           | Meeting entitlement/record-date announcement.                                                 |
 | `LISTED`                 | Listing/trading changes, including additional shares; not necessarily a new company listing.  |
-| `updateListed`           | Additional listing announcement.                                                               |
+| `updateListed`           | Additional listing announcement.                                                              |
 | `schedDiv`, `schedIssue` | Scheduled/proposed dividends or issuance.                                                     |
 
 Other codes and aliases exist. Preserve the source code rather than silently
@@ -93,7 +101,7 @@ response, and guard against repeated pages or endless pagination.
 Keep announcement/source-disclosure, ex-dividend, record, payment, and issuance
 dates separate. Use optional calendar dates where only a date is reported.
 
-The inspected FPT feed did not expose a dedicated record-date field. Do not
+The inspected VNDIRECT FPT feed did not expose a dedicated record-date field. Do not
 manufacture one as "ex-date plus one day"; weekends and market holidays matter.
 Also, a provider's `disclosureDate` is not necessarily the original issuer
 announcement date.
@@ -124,12 +132,14 @@ Use provider event IDs for identity. Multiple legitimate payouts or action types
 can share an ex-dividend date; do not deduplicate by ticker/date alone. A `newsId`
 can also be shared by more than one event.
 
-The inspected FPT dataset contained dated events from 2022 onward. A cash-dividend
-query covering 2000 through 2021 returned no records. This establishes only that
-the source returned no matching records, not that FPT paid no earlier dividends.
-Do not promise complete lifetime or five-year coverage without checking it.
+The inspected VNDIRECT FPT dataset contained dated events from 2022 onward. A
+VNDIRECT cash-dividend query covering 2000 through 2021 returned no records. This
+establishes only that this source returned no matching records, not that FPT paid
+no earlier dividends. The later DNSE history probe returned older FPT events,
+including an ex-rights date in 2007. Neither sample establishes gap-free lifetime
+or five-year coverage.
 
-The unauthenticated endpoint is not an established long-term API contract. No
+These anonymous feeds are not established long-term API contracts. No
 affirmative data-redistribution license was verified. Public accessibility does
 not establish commercial reuse or redistribution rights.
 
@@ -166,8 +176,9 @@ implementation details.
 ### Corporate-action implementation TODOs
 
 - [ ] Confirm provider usage terms and required historical coverage.
+- [ ] Compare DNSE's anonymous per-symbol history with VNDIRECT for older coverage, event identity, date semantics, and structured amount/ratio availability before choosing or combining sources.
 - [ ] Complete corporate-event support in the private `_vndirect` adapter using the existing standard-library async HTTP helper.
-- [ ] Implement encoded filters and bounded pagination, including optional metadata and repeated-page guards.
+- [ ] Implement provider-specific encoded filters and bounded pagination, including optional/inconsistent metadata, overlapping pages, and repeated-page guards; filter DNSE's upcoming feed locally.
 - [ ] Define an immutable event model with explicit units and optional business dates.
 - [ ] Normalize verified event types without treating every issuance as a rights issue or every listing change as a new listing.
 - [ ] Add public event/dividend wrappers consistent with the existing stock APIs.
@@ -180,19 +191,24 @@ implementation details.
 
 ### Discovery and evidence
 
-| API family | Discovery and verification |
-|------------|----------------------------|
-| VNDIRECT `/v4/events` | A search for the legacy route supplied a candidate, followed by direct requests. The original discovery did not establish an official VNDIRECT specification. It should not be attributed to browser DevTools or a particular client without that evidence. |
-| Other VNDIRECT Finfo routes | A [public Finfo client][vndirect-client] provided adjacent endpoint leads. The endpoint inventory below was then tested directly; the client is not a provider contract. |
-| DNSE corporate actions | The official [Market Data catalog][dnse-catalog] led to the [corporate-actions page][dnse-corporate-actions]. Its historical-coverage restriction is documented, not inferred from a failed request. |
-| DNSE website GraphQL | A [public realtime client][dnse-realtime-client] supplied operation names, fields, and conversion hypotheses. Anonymous requests and independent price/flow comparisons verified the observations below. |
-| DNSE OpenAPI | The official catalog, [SDK README][dnse-sdk-readme], [signing helper][dnse-sdk-common], and [2026-09-15 specification][dnse-openapi-spec] establish documented capabilities. Production access and authenticated response schemas remain unverified. |
+| API family                     | Discovery and verification                                                                                                                                                                                                                                                                                       |
+|--------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| VNDIRECT `/v4/events`          | A search for the legacy route supplied a candidate, followed by direct requests. The original discovery did not establish an official VNDIRECT specification. It should not be attributed to browser DevTools or a particular client without that evidence.                                                      |
+| Other VNDIRECT Finfo routes    | A [public Finfo client][vndirect-client] provided adjacent endpoint leads. The endpoint inventory below was then tested directly; the client is not a provider contract.                                                                                                                                         |
+| DNSE OpenAPI corporate actions | The official [Market Data catalog][dnse-catalog] led to the [corporate-actions page][dnse-corporate-actions]. Its historical-coverage restriction applies to `/market/corporate-actions`, not all DNSE services.                                                                                                 |
+| DNSE website corporate actions | The user-supplied current/upcoming URL was tested directly. A [public client][dnse-corporate-client] supplied the `/history?symbol=...&page=...` lead; [DNSE's own website JavaScript][dnse-website-client] corroborated the separate methods. Anonymous probes verified the history route and parameters below. |
+| DNSE website GraphQL           | A [public realtime client][dnse-realtime-client] supplied operation names, fields, and conversion hypotheses. Anonymous requests and independent price/flow comparisons verified the observations below.                                                                                                         |
+| DNSE OpenAPI                   | The official catalog, [SDK README][dnse-sdk-readme], [signing helper][dnse-sdk-common], and [2026-09-15 specification][dnse-openapi-spec] establish documented capabilities. Production access and authenticated response schemas remain unverified.                                                             |
 
 Repository links are pinned to the revisions inspected. Third-party clients are
 discovery aids, not authoritative evidence of coverage, units, access policy, or
 redistribution rights.
 
 ### Live-probe scope and results
+
+The counts and request settings in this subsection cover the earlier extended
+VNDIRECT/GraphQL probe batch only. The later website corporate-action follow-up
+is documented separately below and is not included in these counts.
 
 Requests ran on **2026-12-02, 01:31-02:04 UTC / 08:31-09:04 UTC+7**, covering
 pre-open resets and the beginning of the trading session. Samples were BID and
@@ -224,20 +240,20 @@ or gap-free historical coverage.
 Base URL: `https://api-finfo.vndirect.com.vn/v4/`. All listed families returned
 successful anonymous JSON responses with valid tested parameters.
 
-| Route | Tested behavior and useful data | Cases |
-|-------|---------------------------------|-------|
-| `events` | FPT locale/type/date filters, two-page traversal, and a bounded 74-record Vietnamese sample. Corporate-action dates need action-specific interpretation. | V01-V05, V27 |
-| `stock_prices` | Four-symbol daily OHLC, raw and adjusted prices, matched volume/value, negotiated volume/value, and same-day rows. Oldest returned BID bar: 2014-01-24, with 3,203 rows in metadata. | V06, V21-V22, V34 |
-| `company_profiles` | BID company metadata; unknown code returned HTTP 200 with an empty `data` list. | V07, V19 |
-| `financial_statements` | BID annual and quarterly item rows. Latest sampled periods: 2025-12-31 annual and 2026-09-30 quarterly; metadata reported 4,024 and 10,711 item rows respectively. Oldest returned annual item: 2003-12-31. | V08-V09, V23 |
-| `financial_models` | Definition lookup for sampled statement items using `codeList:BID` and `itemCode`. Returned item labels and model/form distinctions. | V10 |
-| `ratios` | Historical BID P/E observations; latest sampled date 2026-12-01, with 2,235 rows in metadata. | V11 |
-| `ratios/latest` | Four symbols by four metrics returned 16 rows. P/E, outstanding shares, trailing EPS, and market capitalization were checked. Has a different query/envelope contract from ordinary list routes. | V12-V13, V24, V26, V28-V33 |
-| `foreigns` | Foreign buy/sell/net quantities and values, foreign room, completed-day and current-day records. | V14, V20, V35 |
-| `proprietary_trading` | BID proprietary buy/sell quantities and values; latest returned dates were 2026-12-01 and 2026-11-30. This does not establish a fixed publication lag. | V15 |
-| `news` | BID-tagged news metadata and a successful join from an FPT cash event's `newsId`. | V16, V25 |
-| `shareholders` | Dated ownership-record schema, inspected through code/date/type projections. A dated record is not automatically a current ownership snapshot. | V17 |
-| `industry_classification` | Hierarchical industry codes and CSV membership. Level 2 metadata reported 19 rows; two sampled groups' member counts agreed with `totalCount`. | V18 |
+| Route                     | Tested behavior and useful data                                                                                                                                                                             | Cases                      |
+|---------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|
+| `events`                  | FPT locale/type/date filters, two-page traversal, and a bounded 74-record Vietnamese sample. Corporate-action dates need action-specific interpretation.                                                    | V01-V05, V27               |
+| `stock_prices`            | Four-symbol daily OHLC, raw and adjusted prices, matched volume/value, negotiated volume/value, and same-day rows. Oldest returned BID bar: 2014-01-24, with 3,203 rows in metadata.                        | V06, V21-V22, V34          |
+| `company_profiles`        | BID company metadata; unknown code returned HTTP 200 with an empty `data` list.                                                                                                                             | V07, V19                   |
+| `financial_statements`    | BID annual and quarterly item rows. Latest sampled periods: 2025-12-31 annual and 2026-09-30 quarterly; metadata reported 4,024 and 10,711 item rows respectively. Oldest returned annual item: 2003-12-31. | V08-V09, V23               |
+| `financial_models`        | Definition lookup for sampled statement items using `codeList:BID` and `itemCode`. Returned item labels and model/form distinctions.                                                                        | V10                        |
+| `ratios`                  | Historical BID P/E observations; latest sampled date 2026-12-01, with 2,235 rows in metadata.                                                                                                               | V11                        |
+| `ratios/latest`           | Four symbols by four metrics returned 16 rows. P/E, outstanding shares, trailing EPS, and market capitalization were checked. Has a different query/envelope contract from ordinary list routes.            | V12-V13, V24, V26, V28-V33 |
+| `foreigns`                | Foreign buy/sell/net quantities and values, foreign room, completed-day and current-day records.                                                                                                            | V14, V20, V35              |
+| `proprietary_trading`     | BID proprietary buy/sell quantities and values; latest returned dates were 2026-12-01 and 2026-11-30. This does not establish a fixed publication lag.                                                      | V15                        |
+| `news`                    | BID-tagged news metadata and a successful join from an FPT cash event's `newsId`.                                                                                                                           | V16, V25                   |
+| `shareholders`            | Dated ownership-record schema, inspected through code/date/type projections. A dated record is not automatically a current ownership snapshot.                                                              | V17                        |
+| `industry_classification` | Hierarchical industry codes and CSV membership. Level 2 metadata reported 19 rows; two sampled groups' member counts agreed with `totalCount`.                                                              | V18                        |
 
 #### Reproducible query forms
 
@@ -360,15 +376,77 @@ an ICB version or equate these codes with DNSE's GICS industry groups.
 
 ### DNSE anonymous website APIs
 
-The following are distinct from `openapi.dnse.com.vn`.
+The following are distinct from `openapi.dnse.com.vn`. Corporate-action routes use
+`https://api-bo.dnse.com.vn/senses-api`; the GraphQL, profile, and chart routes
+below use `https://api.dnse.com.vn`.
 
-| Route or operation | Observed result | Cases |
-|--------------------|-----------------|-------|
-| `POST https://api.dnse.com.vn/price-api/query` | Both operations below returned four symbols in one HTTP response. Snapshots were checked before open and again at 09:02/09:04 local time. | D01, D13-D14, D17 |
-| `GetKrxStockInfoBySymbols` | `data.GetKrxStockInfoBySymbols.si` contains price bands, reference/matched prices, OHLC, cumulative matched volume/value, foreign quantities, timestamps, and market/session identifiers. Tested with `board:2`. | D01-D03, D13-D14, D17 |
-| `GetTopPriceOfSymbols` | `data.GetTopPriceOfSymbols.data.tp` contains the first three bid/offer prices and quantities and a separate timestamp. | D01-D03, D13-D14, D17 |
-| `GET /market-api/tickers?symbol=BID,FPT,SHS,QNS` | Four profiles. Compared with snapshots, `marketId` 6/7/8 matched HOSE/HNX/UPCOM for these instruments. The profile envelope uses `data`, `from`, `size`, `to`, and `total`. | D04 |
-| `GET /chart-api/v2/ohlcs/stock` | Daily OHLCV arrays for each symbol; five completed bars per eight-calendar-day request. A separate FPT pre-dividend bar exposed adjusted pricing. Current-day-only daily requests later returned empty arrays. | D05-D08, D12, D15-D16 |
+| Route or operation                                                    | Observed result                                                                                                                                                                                                  | Cases                      |
+|-----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|
+| `POST https://api.dnse.com.vn/price-api/query`                        | Both operations below returned four symbols in one HTTP response. Snapshots were checked before open and again at 09:02/09:04 local time.                                                                        | D01, D13-D14, D17          |
+| `GetKrxStockInfoBySymbols`                                            | `data.GetKrxStockInfoBySymbols.si` contains price bands, reference/matched prices, OHLC, cumulative matched volume/value, foreign quantities, timestamps, and market/session identifiers. Tested with `board:2`. | D01-D03, D13-D14, D17      |
+| `GetTopPriceOfSymbols`                                                | `data.GetTopPriceOfSymbols.data.tp` contains the first three bid/offer prices and quantities and a separate timestamp.                                                                                           | D01-D03, D13-D14, D17      |
+| `GET /market-api/tickers?symbol=BID,FPT,SHS,QNS`                      | Four profiles. Compared with snapshots, `marketId` 6/7/8 matched HOSE/HNX/UPCOM for these instruments. The profile envelope uses `data`, `from`, `size`, `to`, and `total`.                                      | D04                        |
+| `GET /chart-api/v2/ohlcs/stock`                                       | Daily OHLCV arrays for each symbol; five completed bars per eight-calendar-day request. A separate FPT pre-dividend bar exposed adjusted pricing. Current-day-only daily requests later returned empty arrays.   | D05-D08, D12, D15-D16      |
+| `GET https://api-bo.dnse.com.vn/senses-api/corporate-actions`         | Market-wide current/upcoming actions. `page` and `page_size` worked; tested company/type filters were ignored. Pagination overlap and inconsistent totals were observed.                                         | Corporate-action follow-up |
+| `GET https://api-bo.dnse.com.vn/senses-api/corporate-actions/history` | Anonymous per-symbol history with `symbol`, `page`, and `page_size`. FPT reported 72 events and inspected dates back to 2007; VNM reported 77 events. An unknown symbol returned an empty list.                  | Corporate-action follow-up |
+
+#### Corporate-action follow-up: upcoming feed and per-symbol history
+
+Verified anonymously on **2026-12-02**, using standard-library HTTPS requests
+without credentials or cookies. These probes are separate from the earlier
+53-case batch. The website routes are not the documented OpenAPI
+`/market/corporate-actions`; that route's exclusion of past events does not apply
+to the website history route.
+
+Reproducible requests:
+
+```text
+GET https://api-bo.dnse.com.vn/senses-api/corporate-actions?page=1&page_size=1000
+GET https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page=1&page_size=20
+```
+
+Both responses use a `corporateActions` list with `page`, `pageSize`, and `total`
+metadata. The recognized query parameter is **`page_size`**, despite the
+camel-case response field.
+
+| Query parameter | Current/upcoming route | History route |
+|-----------------|------------------------|---------------|
+| `page` | Recognized; defaults to 1. | Recognized; FPT pages 1, 2, and 4 were inspected. |
+| `page_size` | Recognized; default 1000, and a request for 2 returned two rows. | Recognized; default 20, and a request for 3 returned three FPT rows. |
+| `symbol` | Ignored for FPT, VNM, and a nonexistent symbol; returned the unchanged market-wide feed. | Filters by company; FPT and VNM returned only their requested symbols, and `ZZZZZZ` returned an empty list with `total=0`. |
+| `symbols`, `ticker` | Tested and ignored. | Not tested. |
+| `eventType`, `event_type`, `eventTypes`, `type` | Tested and ignored; results still contained multiple event types. | Not tested. |
+| `pageSize`, `size`, `limit` | Tested and ignored. | Not tested. |
+
+Unsupported parameters returned **HTTP 200 without applying the requested
+filter**. Compare returned symbols/event IDs rather than treating a successful
+status as proof of parameter support. No working server-side company/type filter
+was found for the upcoming route; fetch that feed and filter locally. The
+first-party website client likewise calls `getCorporateActions()` without
+parameters, while its history methods pass query parameters or a symbol.
+
+FPT history reported **72 events**: pages 1 and 2 returned 20 rows each, and page
+4 returned 12. The oldest inspected `exRightsDate` was **2007-03-06**, and the
+newest was **2026-11-27**. VNM's first page returned 20 VNM-only rows with
+`total=77`. These observations establish accessible older records, not complete
+lifetime or gap-free coverage.
+
+The FPT cash event with `exRightsDate=2026-11-27` had
+`actionDate=2026-12-10`, still in the future at retrieval. A record appearing in
+the history route therefore does not prove its payment/action was completed.
+Keep ex-rights, record, and action dates separate; the upcoming sample also
+contained empty `actionDate` strings. Preserve `eventId` for identity and the
+supplied event name/content: response `eventType=0` covered cash dividends, stock
+dividends, meetings, and other events, not a single normalized action category.
+Structured numeric cash amounts and share ratios were not verified in these
+DNSE payloads.
+
+The upcoming default response contained **61 rows despite `total=65`**. Small
+pages also overlapped: event ID `35305503` appeared on both pages 1 and 2 with
+`page_size=2`. Do not assume totals equal returned unique records or that pages
+are disjoint. Prefer one sufficiently large page for the current feed, deduplicate
+by source event ID, and retain bounded/repeated-page guards where pagination is
+needed. The tested defaults and page sizes are not established server limits.
 
 #### Reproducible GraphQL request
 
@@ -442,13 +520,13 @@ existing quote path.
 
 At 09:02 and 09:04, QNS provided a stable comparison across providers:
 
-| Quantity | DNSE GraphQL raw | VNDIRECT raw | Supported conversion in this sample |
-|----------|------------------|--------------|-------------------------------------|
-| Matched price / close | `48.1` | `48.1` | Price fields use thousands of VND. |
-| Cumulative matched volume | `830` | `nmVolume=8300` | GraphQL total volume x 10 to shares. |
-| Cumulative matched value | `0.40017` | `nmValue=400170000` | GraphQL traded value x 1,000,000,000 to VND. |
-| Foreign buy quantity | `250` | `buyVol=2500` | GraphQL foreign quantity x 10 to shares. |
-| Foreign sell quantity | `550` | `sellVol=5500` | GraphQL foreign quantity x 10 to shares. |
+| Quantity                  | DNSE GraphQL raw | VNDIRECT raw        | Supported conversion in this sample          |
+|---------------------------|------------------|---------------------|----------------------------------------------|
+| Matched price / close     | `48.1`           | `48.1`              | Price fields use thousands of VND.           |
+| Cumulative matched volume | `830`            | `nmVolume=8300`     | GraphQL total volume x 10 to shares.         |
+| Cumulative matched value  | `0.40017`        | `nmValue=400170000` | GraphQL traded value x 1,000,000,000 to VND. |
+| Foreign buy quantity      | `250`            | `buyVol=2500`       | GraphQL foreign quantity x 10 to shares.     |
+| Foreign sell quantity     | `550`            | `sellVol=5500`      | GraphQL foreign quantity x 10 to shares.     |
 
 The converted value divided by converted volume was 48,213.253 VND/share,
 consistent with GraphQL `averagePrice=48.213` and VNDIRECT
@@ -477,11 +555,11 @@ establish the behavior of minute resolutions.
 Completed session **2026-12-01**:
 
 | Symbol | VNDIRECT close | DNSE daily close | VNDIRECT `nmVolume` | DNSE daily volume |
-|--------|----------------|------------------|--------------------|-------------------|
-| BID | 30.2 | 30.2 | 4,348,500 | 4,348,500 |
-| FPT | 45.6 | 45.6 | 11,809,100 | 11,809,100 |
-| SHS | 12.6 | 12.6 | 4,729,235 | 4,722,100 |
-| QNS | 48.4 | 48.4 | 272,276 | 272,100 |
+|--------|----------------|------------------|---------------------|-------------------|
+| BID    | 30.2           | 30.2             | 4,348,500           | 4,348,500         |
+| FPT    | 45.6           | 45.6             | 11,809,100          | 11,809,100        |
+| SHS    | 12.6           | 12.6             | 4,729,235           | 4,722,100         |
+| QNS    | 48.4           | 48.4             | 272,276             | 272,100           |
 
 These are raw provider values. Yahoo's
 `https://query1.finance.yahoo.com/v8/finance/chart/BID.VN?interval=1d&range=1mo`
@@ -517,18 +595,19 @@ dimensions.
 
 Production REST host: **`https://openapi.dnse.com.vn`**. The official SDK describes
 registered API key/secret credentials and signed requests. This is not the same
-anonymous website service as `api.dnse.com.vn`.
+service as the anonymous website APIs at `api.dnse.com.vn` and
+`api-bo.dnse.com.vn`.
 
-| Capability | Documented route or transport | Evidence and limitation |
-|------------|-------------------------------|-------------------------|
-| Corporate actions | `GET /market/corporate-actions` | Official page limits coverage to current/upcoming events from the current ex-rights date; excludes past events. Not a historical backfill source. |
-| Trading calendar and sessions | `/market/working-dates`, `/market/trading-session` | Calendar documentation describes a one-year window. Working-dates production request timed out. |
-| Instruments and definitions | `/market/instruments`, `/price/{symbol}/secdef` | Specification/SDK capability; no authenticated payload tested. |
-| OHLC and previous close | `/price/ohlc`, `/price/{symbol}/close` | Separate contracts from the anonymous chart API; not probed. |
-| Trades and volume profiles | `/price/{symbol}/trades`, `/price/{symbol}/trades/latest`, `/price/{symbol}/trades/volume-profile` | Catalog/specification leads; inclusion in the catalog does not establish anonymous availability. |
-| Current and historical quotes | `/price/{symbol}/quotes/latest`, `/price/{symbol}/quotes` | Documented capabilities; these REST routes were not validated through the website GraphQL tests. |
-| Foreign trading, indices, expected prices | `/price/{symbol}/foreign-trading`, `/price/{indexName}/market-index`, `/price/{symbol}/expected-price` | Useful future market-data candidates; documentation only. |
-| Streaming market data | `wss://ws-openapi.dnse.com.vn` | SDK documents subscriptions; no connection, authentication, or delivery semantics tested. |
+| Capability                                | Documented route or transport                                                                          | Evidence and limitation                                                                                                                           |
+|-------------------------------------------|--------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
+| Corporate actions                         | `GET /market/corporate-actions`                                                                        | Official page limits coverage to current/upcoming events from the current ex-rights date; excludes past events. Not a historical backfill source. |
+| Trading calendar and sessions             | `/market/working-dates`, `/market/trading-session`                                                     | Calendar documentation describes a one-year window. Working-dates production request timed out.                                                   |
+| Instruments and definitions               | `/market/instruments`, `/price/{symbol}/secdef`                                                        | Specification/SDK capability; no authenticated payload tested.                                                                                    |
+| OHLC and previous close                   | `/price/ohlc`, `/price/{symbol}/close`                                                                 | Separate contracts from the anonymous chart API; not probed.                                                                                      |
+| Trades and volume profiles                | `/price/{symbol}/trades`, `/price/{symbol}/trades/latest`, `/price/{symbol}/trades/volume-profile`     | Catalog/specification leads; inclusion in the catalog does not establish anonymous availability.                                                  |
+| Current and historical quotes             | `/price/{symbol}/quotes/latest`, `/price/{symbol}/quotes`                                              | Documented capabilities; these REST routes were not validated through the website GraphQL tests.                                                  |
+| Foreign trading, indices, expected prices | `/price/{symbol}/foreign-trading`, `/price/{indexName}/market-index`, `/price/{symbol}/expected-price` | Useful future market-data candidates; documentation only.                                                                                         |
+| Streaming market data                     | `wss://ws-openapi.dnse.com.vn`                                                                         | SDK documents subscriptions; no connection, authentication, or delivery semantics tested.                                                         |
 
 There are material version/specification differences:
 
@@ -545,8 +624,9 @@ There are material version/specification differences:
   that every endpoint has the same anonymous-access policy.
 
 The SDK README also mentions corporate-action history under trading/account
-functionality. That is not verification of an anonymous, market-wide historical
-corporate-action feed.
+functionality. That mention alone does not verify an anonymous history feed;
+the separately verified website `/senses-api/corporate-actions/history` route
+above is independent evidence and should not be conflated with account APIs.
 
 Unsigned production GETs to `/market/corporate-actions` and
 `/market/working-dates`, with `version: 2026-09-15`, timed out at 12 seconds.
@@ -559,11 +639,11 @@ No server HTTP status was received. These are **transport failures, not observed
 
 Sampled VNDIRECT responses advertised the following `Cache-Control` values:
 
-| Routes | Observed `max-age` |
-|--------|--------------------|
-| `events`, `news` | 60 seconds |
-| `foreigns` | 10 seconds |
-| `stock_prices`, `ratios`, `ratios/latest`, `proprietary_trading`, `shareholders`, `industry_classification` | 300 seconds |
+| Routes                                                                                                      | Observed `max-age` |
+|-------------------------------------------------------------------------------------------------------------|--------------------|
+| `events`, `news`                                                                                            | 60 seconds         |
+| `foreigns`                                                                                                  | 10 seconds         |
+| `stock_prices`, `ratios`, `ratios/latest`, `proprietary_trading`, `shareholders`, `industry_classification` | 300 seconds        |
 
 These are HTTP caching hints, not a publication-frequency contract, real-time
 guarantee, or numeric request-rate limit. Polling more frequently may simply
@@ -599,6 +679,10 @@ resolve provider usage rights.
 [dnse-realtime-client]: https://github.com/NhMinh-2610/Breakout_AI/blob/c9563de3e24f7fdc7890786ef20903e9853073ab/breakout_ai/realtime.py
 [dnse-catalog]: https://developers.dnse.com.vn/docs/dnse/market-data/
 [dnse-corporate-actions]: https://developers.dnse.com.vn/docs/dnse/get-corporate-actions/
+[dnse-website-corporate-actions]: https://api-bo.dnse.com.vn/senses-api/corporate-actions?page=1&page_size=1000
+[dnse-website-corporate-history]: https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page=1&page_size=20
+[dnse-website-client]: https://banggia.dnse.com.vn/_app/immutable/chunks/1e3_Dz6e.js
+[dnse-corporate-client]: https://github.com/GoProBros/GreenDragonTrading.NET/blob/bf36731a442a8c6e534ec8af9abd5b35efb2cf7b/GreenDragonTrading.Infrastructure/Services/DnseService.cs
 [dnse-sdk-readme]: https://github.com/dnse-tech/openapi-sdk/blob/8ae244f199ae9c82f342e8d409a8762d73af644a/python/README.md
 [dnse-sdk-common]: https://github.com/dnse-tech/openapi-sdk/blob/8ae244f199ae9c82f342e8d409a8762d73af644a/python/dnse/api/common.py
 [dnse-openapi-spec]: https://github.com/dnse-tech/openapi-sdk/blob/8ae244f199ae9c82f342e8d409a8762d73af644a/spec/dnse-openapi-2026-09-15.yaml
