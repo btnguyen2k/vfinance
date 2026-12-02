@@ -17,8 +17,7 @@ class SymbolInfo(BaseModel):
     Attributes:
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
             Lookup results use uppercase.
-        symbol (str): Instrument code without an exchange prefix or .VN suffix.
-            Lookup results use uppercase.
+        symbol (str): Bare instrument CODE. Lookup results use uppercase.
         name (str): Instrument or company name.
         overview (str): Instrument or issuer description; empty if unavailable.
         english_name (str | None): English-language name, if available.
@@ -42,9 +41,7 @@ class SymbolInfo(BaseModel):
             incorrect type, or an immutable field is changed.
     """
 
-    model_config = ConfigDict(
-        frozen=True, strict=True, extra="ignore", allow_inf_nan=False
-    )
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
 
     exchange: str
     symbol: str
@@ -74,7 +71,8 @@ class StockQuote(BaseModel):
         timestamp_str (str): Derived ISO 8601 representation of timestamp,
             preserving fractional seconds and any timezone offset.
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
-        symbol (str): Traded instrument code, such as FPT.
+        symbol (str): Traded instrument's bare CODE, such as FPT.
+            Lookup results use uppercase.
         market_price (float): Latest available market price for the trading period.
         open (float): Opening price for the trading period.
         high (float): Highest price reached during the trading period.
@@ -89,9 +87,7 @@ class StockQuote(BaseModel):
             incorrect type, a price is not finite, or an immutable field is changed.
     """
 
-    model_config = ConfigDict(
-        frozen=True, strict=True, extra="ignore", allow_inf_nan=False
-    )
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
 
     timestamp: datetime
     exchange: str

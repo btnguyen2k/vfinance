@@ -1,0 +1,28 @@
+{
+  "desc": "Mapping industry group name to industry group slug",
+  "timestamp": "2026-12-01T19:25:20.730739+07:00",
+  "data": {
+    "BẢO HIỂM": "bao-hiem",
+    "BẤT ĐỘNG SẢN": "quan-ly-va-phat-trien-bat-dong-san",
+    "DƯỢC PHẨM": "duoc-pham-cong-nghe-sinh-hoc-va-khoa-hoc-doi-song",
+    "DỊCH VỤ CHĂM SÓC SỨC KHỎE": "dich-vu-va-thiet-bi-cham-soc-suc-khoe",
+    "DỊCH VỤ THƯƠNG MẠI": "dich-vu-thuong-mai-va-chuyen-biet",
+    "DỊCH VỤ TIÊU DÙNG": "dich-vu-tieu-dung",
+    "DỊCH VỤ TÀI CHÍNH": "dich-vu-tai-chinh",
+    "HÀNG HÓA CÔNG NGHIỆP": "hang-hoa-chu-chot",
+    "HÀNG TIÊU DÙNG": "hang-tieu-dung-lau-ben-va-thoi-trang",
+    "NGUYÊN VẬT LIỆU": "nguyen-vat-lieu",
+    "NGÂN HÀNG": "ngan-hang",
+    "NĂNG LƯỢNG": "nang-luong",
+    "PHÂN PHỐI BÁN LẺ": "phan-phoi-va-ban-le-tieu-dung-ca-nhan",
+    "PHẦN CỨNG": "phan-cung-va-thiet-bi-cong-nghe",
+    "PHẦN MỀM": "phan-mem-va-dich-vu",
+    "THỰC PHẨM ĐỒ UỐNG": "thuc-pham-do-uong-va-thuoc-la",
+    "TIỆN ÍCH": "dich-vu-tien-ich",
+    "TRUYỀN THÔNG GIẢI TRÍ": "truyen-thong-va-giai-tri",
+    "VIỄN THÔNG": "dich-vu-vien-thong",
+    "VẬN TẢI": "van-tai",
+    "Ô TÔ LINH KIỆN": "o-to-va-linh-kien",
+    "ĐỒ GIA DỤNG": "do-gia-dung-va-ca-nhan"
+  }
+}

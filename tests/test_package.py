@@ -2,13 +2,16 @@ import json
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta, timezone
+from importlib import reload, resources
 from importlib.resources import files
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
 
 import vfinance
+from vfinance import _dnse
 from vfinance.models import StockQuote, SymbolInfo
 
 
@@ -18,14 +21,17 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             sys.executable,
             "-I",
             "-c",
-            "import vfinance; "
+            "import json; import vfinance; "
+            "from importlib.resources import files; "
             "import vfinance._cache as cache; "
             "import vfinance._dnse as dnse; "
+            "import vfinance.indices as indices; "
             "import vfinance.models as models; "
             "import vfinance.stocks as stocks; "
-            "from vfinance._dnse import get_quote; "
+            "from vfinance._dnse import get_quote, get_sector_members; "
+            "from vfinance.indices import get_index_members, get_sector_members; "
             "from vfinance.models import StockQuote, SymbolInfo; "
-            "from vfinance.stocks import get_info, get_quote, get_history; "
+            "from vfinance.stocks import get_info, get_info_multi, get_quote, get_history; "
             "from vfinance._utils import fetch_url_async; "
             "from vfinance.utils import normalize_ticker; "
             "assert all(getattr(cache, name).__module__ == 'vfinance._cache' "
@@ -34,6 +40,11 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "for name in models.__all__); "
             "assert all(getattr(dnse, name).__module__ == 'vfinance._dnse' "
             "for name in dnse.__all__); "
+            "assert dnse.DNSE_GICS_SECTORS == json.loads("
+            "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
+            ".read_text(encoding='utf-8'))['data']; "
+            "assert all(getattr(indices, name).__module__ == 'vfinance.indices' "
+            "for name in indices.__all__); "
             "assert all(getattr(stocks, name).__module__ == 'vfinance.stocks' "
             "for name in stocks.__all__); "
             "cache.set('isolated', 'key', 'value'); "
@@ -55,6 +66,97 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def sectors_resource(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    resource = tmp_path.joinpath("resources", "dnse_gics_sectors.json")
+    resource.parent.mkdir()
+    monkeypatch.setattr(resources, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_dnse, "DNSE_GICS_SECTORS", _dnse.DNSE_GICS_SECTORS)
+    return resource
+
+
+def test_package_loads_sector_resource(sectors_resource: Path) -> None:
+    sectors = {"NG\u00c2N H\u00c0NG": "ngan-hang"}
+    sectors_resource.write_text(
+        json.dumps(
+            {
+                "desc": "Mapping industry group name to industry group slug",
+                "timestamp": "2026-12-01T16:20:23+07:00",
+                "data": sectors,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == sectors
+
+
+def test_package_uses_empty_sectors_when_resource_is_missing(
+    sectors_resource: Path,
+) -> None:
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
+
+
+@pytest.mark.parametrize("content", [b"", b"{invalid", b"\xff"])
+def test_package_uses_empty_sectors_when_resource_cannot_be_parsed(content: bytes, sectors_resource: Path) -> None:
+    sectors_resource.write_bytes(content)
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        {"BANKING": ["ngan-hang"]},
+        {"": "ngan-hang"},
+        {"BANKING": " "},
+    ],
+)
+def test_package_uses_empty_sectors_when_resource_is_not_a_valid_mapping(
+    payload: object, sectors_resource: Path
+) -> None:
+    sectors_resource.write_text(json.dumps({"data": payload}), encoding="utf-8")
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        {"desc": "Sector mapping", "timestamp": "2026-12-01T16:20:23+07:00"},
+    ],
+)
+def test_package_uses_empty_sectors_when_resource_has_no_data_mapping(payload: object, sectors_resource: Path) -> None:
+    sectors_resource.write_text(json.dumps(payload), encoding="utf-8")
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
+
+
+def test_package_uses_empty_sectors_when_resource_is_unreadable(
+    sectors_resource: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(resources, "files", Mock(side_effect=PermissionError("Resource unavailable")))
+
+    reload(vfinance)
+
+    assert _dnse.DNSE_GICS_SECTORS == {}
 
 
 def test_symbol_info_omits_removed_profile_fields() -> None:
@@ -108,16 +210,12 @@ def test_stock_quote_captures_values_with_an_optional_final_close(
     [
         (datetime(2026, 11, 27, 15, 0), "2026-11-27T15:00:00"),
         (
-            datetime(
-                2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=-4))
-            ),
+            datetime(2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=-4))),
             "2026-11-27T15:00:00.654321-04:00",
         ),
     ],
 )
-def test_stock_quote_formats_timestamp_as_iso8601(
-    timestamp: datetime, expected: str
-) -> None:
+def test_stock_quote_formats_timestamp_as_iso8601(timestamp: datetime, expected: str) -> None:
     quote = StockQuote(
         timestamp=timestamp,
         exchange="HOSE",
@@ -176,9 +274,7 @@ def test_symbol_info_dumps_unicode_json_and_validates_it() -> None:
 
 def test_stock_quote_dumps_iso_json_and_validates_round_trip_data() -> None:
     quote = StockQuote(
-        timestamp=datetime(
-            2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=7))
-        ),
+        timestamp=datetime(2026, 11, 27, 15, 0, 0, 654321, tzinfo=timezone(timedelta(hours=7))),
         exchange="HOSE",
         symbol="FPT",
         market_price=120_000.0,
@@ -242,9 +338,7 @@ def test_models_ignore_undeclared_input_fields(model: SymbolInfo | StockQuote) -
         ("website", False, "string_type"),
     ],
 )
-def test_symbol_info_rejects_invalid_fields(
-    field: str, value: object, error_type: str
-) -> None:
+def test_symbol_info_rejects_invalid_fields(field: str, value: object, error_type: str) -> None:
     data = {"exchange": "HOSE", "symbol": "FPT", "name": "FPT", "overview": ""}
     data["unexpected"] = "ignored"
     data[field] = value
@@ -267,9 +361,7 @@ def test_symbol_info_rejects_invalid_fields(
         ("close", float("nan"), "finite_number"),
     ],
 )
-def test_stock_quote_rejects_invalid_fields(
-    field: str, value: object, error_type: str
-) -> None:
+def test_stock_quote_rejects_invalid_fields(field: str, value: object, error_type: str) -> None:
     data = {
         "timestamp": datetime(2026, 11, 27, 15, 0),
         "exchange": "HOSE",

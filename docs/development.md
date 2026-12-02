@@ -18,8 +18,9 @@ vfinance
 |   `-- vfinance
 |       |-- __init__.py     # Package entry point and version
 |       |-- _cache.py       # Private LRU domains and per-entry TTL
-|       |-- _dnse.py        # Private DNSE/Entrade profiles, quotes, and history
+|       |-- _dnse.py        # Private DNSE/Entrade data adapter
 |       |-- _utils.py       # Private async HTTP utilities
+|       |-- indices.py      # Public index and exchange membership
 |       |-- models.py       # Shared business data models
 |       |-- stocks.py       # Public symbol information, quote, and history APIs
 |       |-- utils.py        # Public ticker normalization
@@ -27,6 +28,7 @@ vfinance
 |-- tests
 |   |-- test_cache.py       # Domain lifecycle, LRU behavior, and TTL
 |   |-- test_dnse.py        # Symbol JSON parsing and fetching
+|   |-- test_indices.py     # Public membership delegation, caching, and errors
 |   |-- test_package.py     # Installation and package-data smoke tests
 |   |-- test_stocks.py      # Public stock API delegation, caching, and errors
 |   |-- test_ticker_utils.py # Public ticker normalization
@@ -86,10 +88,11 @@ dependencies of people installing the published package.
 `vfinance.models`, populated with DNSE/Entrade profiles for company stocks and
 other instruments such as ETFs. It accepts `CODE`, `EXCHANGE:CODE`, or `CODE.VN`,
 ignoring case and surrounding whitespace.
+The `CODE.VN` form is supported for compatibility with yfinance inputs.
 These forms cannot be combined: `EXCHANGE:CODE.VN` is invalid. Codes may contain
 single dots between nonempty alphanumeric parts, such as `ABC.Z`; `ABC.Z.VN`
-and `HOSE:ABC.Z` both identify `ABC.Z`. Extracted codes must not end with `.VN`,
-so repeated suffixes such as `ABC.VN.VN` are invalid. Other dotted endings, such
+and `HOSE:ABC.Z` both identify `ABC.Z`. Repeated input suffixes, such as
+`ABC.VN.VN`, are invalid. Other dotted endings, such
 as `.US`, remain part of the code rather than being treated as country suffixes.
 `vfinance.utils.normalize_ticker` exposes the same uppercase code extraction
 for reuse. Prefixes are discarded rather than validated against the source;
@@ -172,6 +175,23 @@ Other HTTP failures raise `RuntimeError`; normalization, JSON parsing, profile
 validation, and transport exceptions propagate unchanged. The JSON uses
 `gicsIndustryGroup` and `gicsIndustryGroupSlug` for the group fields.
 
+`vfinance._dnse.get_info_multi(tickers)` uses the same profile parser for bulk
+lookups. It skips malformed entries in the input list, normalizes and de-duplicates
+symbols, and requests up to 20 symbols per call. Between batches it asynchronously
+pauses for a uniformly random duration between 0.25 seconds and the positive
+`delay_seconds_between_batch` option (default 0.5 seconds). Boolean, nonnumeric,
+non-finite, and non-positive values use the default. Missing symbols are omitted.
+Results are always keyed by normalized uppercase bare ticker codes.
+An HTTP error stops further requests and returns the profiles already collected,
+or `{}` when none have been collected. Network, decoding, and profile validation
+exceptions propagate, as does cancellation.
+
+Each bulk profile batch emits an INFO log through `vfinance._dnse` with its batch
+number, elapsed seconds, and successful/error status. Successful batches also
+report the number of matching profiles fetched in that batch and cumulative
+fetched/total requested counts. The total uses normalized, de-duplicated symbols.
+Timing includes fetching and parsing but excludes the pause between batches.
+
 The public `vfinance.stocks.get_info` wrapper also returns `None` for ordinary
 lookup errors, including non-string input, HTTP failures, and transport/parsing
 failures, and logs the ticker, exception type and message, and original traceback
@@ -189,6 +209,23 @@ normalized bare symbol as the key and a TTL of 86400 seconds (24 hours).
 Equivalent ticker formats share a cached profile, and only cache misses reach
 the adapter. Missing symbols and failed lookups are not cached, so they can be
 retried immediately.
+
+`vfinance.stocks.get_info_multi(tickers)` shares this per-symbol cache and TTL
+with `get_info`. It requires a list, skips invalid entries, normalizes and
+de-duplicates valid tickers, and passes only cache misses to
+`vfinance._dnse.get_info_multi`. Each returned profile is cached individually;
+cache hits retain their original expiry. The result is a new dictionary keyed
+by uppercase bare ticker codes by default, merging cached and fetched profiles.
+Supplying `include_exchange_prefix`, regardless of its value, changes the keys
+to `EXCHANGE:CODE` using each profile's reported exchange. Both formats share
+the same bare-code cache keys and expiry; profile values remain unchanged.
+Missing profiles are omitted rather than negatively cached.
+
+Adapter partial results are merged and cached normally. If input processing or
+the adapter raises an exception, the public wrapper logs it and returns `{}`,
+even when some requested profiles were already cached. Supplying
+`raise_on_error`, regardless of its value, re-raises the original exception;
+cancellation propagates without failure logging. Other public kwargs are ignored.
 
 Fetching uses the standard-library HTTP helper and offloads network operations
 from the event loop. No browser installation is needed. Symbol API tests use
@@ -316,6 +353,66 @@ Empty arrays return `[]` without a profile lookup. HTTP 404, missing required
 fields, all-null arrays, or an unavailable listing profile return `None`.
 Other HTTP failures, malformed JSON or daily bars, transport errors, and
 cancellation propagate as in the private quote adapter.
+
+## Index and exchange membership
+
+`vfinance.indices.get_index_members(index_code)` delegates to
+`vfinance._dnse.get_index_members`. Supported codes are `VN30`, `VN100`, `HNX30`,
+`VNIndex`, `HOSE`, `HNX`, and `UPCOM`, ignoring case and surrounding whitespace.
+The adapter requests `/chart-api/symbols?type=<CODE>` and returns the supplied
+symbols in response order without filtering.
+
+The public wrapper normalizes each returned symbol with `utils.normalize_ticker`
+before caching it. Cached members contain uppercase bare ticker codes, such as
+`["BID", "CTG"]`. Internal dots, reported order, and duplicates are preserved.
+
+Supplying `include_exchange_prefix`, regardless of its value, returns
+`EXCHANGE:CODE` symbols. `VN30`, `VN100`, `VNIndex`, and `HOSE` use `HOSE`;
+`HNX30` and `HNX` use `HNX`; `UPCOM` uses `UPCOM`.
+
+Non-empty lists are cached in `INDEX-MEMBERS`, keyed by the stripped uppercase
+index code. `VN30`, `VN100`, and `HNX30` use 604800 seconds (7 days); the other
+supported lists use 86400 seconds (24 hours). Reads do not renew expiry, and
+every public call returns a fresh list to protect cached membership from mutation.
+Both output formats share the same cached members; formatting does not alter
+the cached list or its expiry.
+
+The adapter returns `[]` for unsupported codes, empty membership, and
+transport/HTTP/decoding errors. Empty results are not cached, so failures can be
+retried immediately. Wrapper errors, including non-string input and malformed
+member tickers, are logged with the original index code and traceback and return
+`[]` unless the presence-based `raise_on_error` keyword is supplied. Other keywords are ignored,
+and cancellation propagates without failure logging, as in `vfinance.stocks`.
+The option does not turn the adapter's empty results into exceptions.
+
+## Sector membership
+
+The bundled `resources/dnse_gics_sectors.json` contains `desc`, `timestamp`, and
+`data`. The updater records each write's timestamp in ISO format with the
+Asia/Ho_Chi_Minh offset (`+07:00`) and keeps the mapping's keys sorted under `data`.
+
+Package initialization loads only `data` into `vfinance._dnse.DNSE_GICS_SECTORS`,
+mapping industry-group labels to DNSE slugs. Missing, unreadable, invalid JSON,
+or missing/invalid `data` produces an empty dict instead of preventing imports.
+
+`vfinance._dnse.get_sector_members(sector_slug)` accepts only slugs from that
+mapping, ignoring input case and surrounding whitespace. It requests
+`/market-api/gics/sectors/<SLUG>` and returns the reported `symbols` in response
+order. Unsupported inputs, unavailable mappings, HTTP/transport/decoding errors,
+and invalid symbol lists return `[]`; cancellation propagates unchanged.
+
+`vfinance.indices.get_sector_members(sector)` first tries the sanitized uppercase
+industry-group name, then a lowercase hyphen-separated slug. ASCII and Unicode
+punctuation become word separators, repeated whitespace is collapsed, and
+Vietnamese accents are retained. The resolved slug is passed to the private
+sector adapter. Returned symbols are normalized to the same uppercase bare
+ticker-code format as public index membership before caching.
+
+Non-empty results are cached in `SECTOR-MEMBERS` for 604800 seconds (7 days),
+keyed by the resolved slug so name and slug variants share membership. Every call
+returns a fresh list; empty results and failures are not cached. Wrapper logging,
+ignored keywords, presence-based `raise_on_error`, and cancellation follow
+the public index-membership API.
 
 ## Internal cache
 

@@ -84,11 +84,7 @@ async def fetch_url_async(url: str, **kwargs: Any) -> HttpResponse:
         raise ValueError("URL must use HTTP or HTTPS")
 
     timeout = kwargs.get("timeout", 30)
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not 0 < timeout < math.inf
-    ):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < math.inf:
         timeout = 30
 
     request_kwargs: dict[str, Any] = {"method": "GET"}
@@ -130,20 +126,14 @@ async def fetch_url_async(url: str, **kwargs: Any) -> HttpResponse:
             status = response.getcode()
             location = response.headers.get("Location")
             redirect_url = (
-                urljoin(response.geturl(), location)
-                if status in {301, 302, 303, 307, 308} and location
-                else None
+                urljoin(response.geturl(), location) if status in {301, 302, 303, 307, 308} and location else None
             )
-            return HttpResponse(
-                status=status, content=content, redirect_url=redirect_url
-            )
+            return HttpResponse(status=status, content=content, redirect_url=redirect_url)
 
     return await asyncio.to_thread(fetch)
 
 
-async def fetch_url_cloudscraper_async(
-    url: str, scraper: CloudScraper, **kwargs: Any
-) -> HttpResponse:
+async def fetch_url_cloudscraper_async(url: str, scraper: CloudScraper, **kwargs: Any) -> HttpResponse:
     """Fetch decoded text using GET without blocking the event loop.
 
     Build request options from supported GET kwargs. Positive, finite int/float
@@ -164,11 +154,7 @@ async def fetch_url_cloudscraper_async(
     timeouts: list[int | float] = []
     for option, default in (("connect_timeout", 5), ("read_timeout", 30)):
         value = kwargs.get(option)
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not 0 < value < math.inf
-        ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
             value = default
         timeouts.append(value)
     get_kwargs["timeout"] = tuple(timeouts)
@@ -194,11 +180,7 @@ async def fetch_url_cloudscraper_async(
     def fetch() -> HttpResponse:
         with scraper.get(url, **get_kwargs) as response:
             location = response.headers.get("Location")
-            redirect_url = (
-                urljoin(response.url, location)
-                if response.is_redirect and location
-                else None
-            )
+            redirect_url = urljoin(response.url, location) if response.is_redirect and location else None
             return HttpResponse(
                 status=response.status_code,
                 content=response.text,
@@ -208,9 +190,7 @@ async def fetch_url_cloudscraper_async(
     return await asyncio.to_thread(fetch)
 
 
-async def fetch_url_playwright_async(
-    url: str, browser: Browser, **kwargs: Any
-) -> HttpResponse:
+async def fetch_url_playwright_async(url: str, browser: Browser, **kwargs: Any) -> HttpResponse:
     """Fetch rendered HTML using a caller-owned async Playwright browser.
 
     Copy supported Browser.new_context options into a fresh context and
@@ -270,11 +250,7 @@ async def fetch_url_playwright_async(
 
     goto_kwargs: dict[str, Any] = {}
     timeout = kwargs.get("timeout")
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not 0 <= timeout < math.inf
-    ):
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout < math.inf:
         timeout = 30_000
     goto_kwargs["timeout"] = timeout
     for option in ("wait_until", "referer"):
@@ -289,9 +265,7 @@ async def fetch_url_playwright_async(
             raise ValueError("Navigation did not return an HTTP response")
         location = response.headers.get("location")
         redirect_url = (
-            urljoin(response.url, location)
-            if response.status in (301, 302, 303, 307, 308) and location
-            else None
+            urljoin(response.url, location) if response.status in (301, 302, 303, 307, 308) and location else None
         )
         return HttpResponse(
             status=response.status,
