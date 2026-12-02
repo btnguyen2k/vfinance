@@ -10,7 +10,7 @@ and implementation status.
 vfinance
 |-- .github
 |   `-- workflows
-|       `-- ci.yml          # Linux/Windows checks and distribution builds
+|       `-- ci.yaml         # Linux/Windows checks and distribution builds
 |-- docs
 |   |-- development.md     # Contributor and release guide
 |   `-- roadmap.md         # Planned features and implementation status

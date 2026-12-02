@@ -38,7 +38,8 @@ jobs:
     needs: [ CaptureContext ]
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
+      actions: write
+    uses: ./.github/workflows/ci.yaml
     with:
       target-sha: ${{ needs.CaptureContext.outputs.TARGET_SHA }}
 
