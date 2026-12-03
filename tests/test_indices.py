@@ -319,6 +319,35 @@ def test_get_sector_members_shares_cache_for_normalized_names_and_slugs(
     sector_lookup.assert_awaited_once_with(slug)
 
 
+@pytest.mark.parametrize(
+    ("sectors", "expected"),
+    [
+        (
+            {
+                "NG\u00c2N H\u00c0NG": "ngan-hang",
+                "B\u1ea4T \u0110\u1ed8NG S\u1ea2N": "quan-ly-va-phat-trien-bat-dong-san",
+            },
+            {
+                "ngan-hang": "NG\u00c2N H\u00c0NG",
+                "quan-ly-va-phat-trien-bat-dong-san": "B\u1ea4T \u0110\u1ed8NG S\u1ea2N",
+            },
+        ),
+        ({}, {}),
+    ],
+)
+def test_get_sector_list_returns_independent_slug_to_name_mappings(
+    sectors: dict[str, str], expected: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(indices._dnse, "DNSE_GICS_SECTORS", sectors)
+
+    result = asyncio.run(indices.get_sector_list())
+
+    assert result == expected
+    result.clear()
+    result["custom-slug"] = "Custom sector"
+    assert asyncio.run(indices.get_sector_list()) == expected
+
+
 def test_get_sector_members_prefers_a_matching_name_over_a_slug(
     monkeypatch: pytest.MonkeyPatch, sector_lookup: AsyncMock
 ) -> None:

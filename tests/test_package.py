@@ -21,7 +21,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             sys.executable,
             "-I",
             "-c",
-            "import json; import vfinance; "
+            "import asyncio; import json; import vfinance; "
             "from importlib.resources import files; "
             "import vfinance._cache as cache; "
             "import vfinance._dnse as dnse; "
@@ -33,7 +33,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "from vfinance._dnse import get_corp_actions_history, get_quote, "
             "get_sector_members, get_upcoming_corp_actions; "
             "from vfinance.events import get_upcoming_corp_actions; "
-            "from vfinance.indices import get_index_members, get_sector_members; "
+            "from vfinance.indices import get_index_members, get_sector_list, get_sector_members; "
             "from vfinance.models import CorpAction, StockQuote, SymbolInfo; "
             "from vfinance.stocks import get_info, get_info_multi, get_quote, get_history; "
             "from vfinance._utils import fetch_url_async; "
@@ -51,6 +51,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "assert dnse.DNSE_GICS_SECTORS == json.loads("
             "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
             ".read_text(encoding='utf-8'))['data']; "
+            "assert asyncio.run(get_sector_list()); "
             "assert all(getattr(indices, name).__module__ == 'vfinance.indices' "
             "for name in indices.__all__); "
             "assert all(getattr(stocks, name).__module__ == 'vfinance.stocks' "

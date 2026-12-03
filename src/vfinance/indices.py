@@ -6,7 +6,7 @@ import unicodedata
 
 from . import _cache, _dnse, utils
 
-__all__ = ["get_index_members", "get_sector_members"]
+__all__ = ["get_index_members", "get_sector_members", "get_sector_list"]
 
 _logger = logging.getLogger(__name__)
 _MEMBERS_CACHE_DOMAIN = "INDEX-MEMBERS"
@@ -142,3 +142,18 @@ async def get_sector_members(sector: str, **kwargs: object) -> list[str]:
         if "raise_on_error" in kwargs:
             raise
         return []
+
+
+async def get_sector_list() -> dict[str, str]:
+    """List supported VN stock-market sectors by slug.
+
+    Returns:
+        dict[str, str]: A new mapping from supported sector slugs, such as
+            "ngan-hang", to their Vietnamese industry-group names. Both slugs
+            and names can be passed to get_sector_members. Returns {} when
+            no sector definitions are available.
+
+    Raises:
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    return {slug: name for name, slug in _dnse.DNSE_GICS_SECTORS.items()}

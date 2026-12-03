@@ -111,7 +111,7 @@ asyncio.run(main())
 
 History is ordered oldest to newest and covers calendar days, not a fixed number
 of trading sessions. The default window is 30 days, ending before today's
-midnight in Asia/Ho_Chi_Minh; requests are limited to the last five years. A
+midnight in `Asia/Ho_Chi_Minh`; requests are limited to the last five years. A
 successful lookup with no quotes in the selected period returns `[]`.
 
 Daily quotes include financial actions effective on their ex-rights date in
@@ -156,6 +156,9 @@ Use `indices.get_sector_members` to build industry-focused watchlists. Pass an
 industry-group name or a sector slug, such as `ngan-hang` for banking. Case,
 punctuation, and repeated whitespace are normalized.
 Returned members use the same bare ticker-code format, such as `["BID", "CTG"]`.
+
+Get supported sector slugs and their Vietnamese industry-group names with
+`await indices.get_sector_list()`.
 
 ```python
 import asyncio

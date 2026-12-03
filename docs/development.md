@@ -432,6 +432,11 @@ Package initialization loads only `data` into `vfinance._dnse.DNSE_GICS_SECTORS`
 mapping industry-group labels to DNSE slugs. Missing, unreadable, invalid JSON,
 or missing/invalid `data` produces an empty dict instead of preventing imports.
 
+`vfinance.indices.get_sector_list()` returns a fresh slug-to-name dictionary
+from this mapping without HTTP requests or additional caching. Labels are
+preserved, and an empty mapping yields `{}`. Mutating the result does not
+change the shared definitions or later lookups.
+
 `vfinance._dnse.get_sector_members(sector_slug)` accepts only slugs from that
 mapping, ignoring input case and surrounding whitespace. It requests
 `/market-api/gics/sectors/<SLUG>` and returns the reported `symbols` in response
