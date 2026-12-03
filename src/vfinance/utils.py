@@ -1,23 +1,40 @@
 """Public ticker and corporate-action utilities.
 
 Attributes:
-    CORP_ACTION_TYPES (dict[str, str]): Vietnamese corporate-action labels
-        mapped to canonical DIVIDEND, BONUS_SHARES, STOCK_DIVIDEND, EGM, AGM,
-        and ISSUE_SHARES codes. Unclassified actions use OTHER.
+    CorpActionType: Supported corporate-action category codes.
+    DIVIDEND (str): Cash dividends.
+    BONUS_SHARES (str): Bonus share distributions.
+    STOCK_DIVIDEND (str): Dividends paid in shares.
+    EGM (str): Extraordinary shareholder meetings.
+    AGM (str): Annual shareholder meetings.
+    ISSUE_SHARES (str): Additional share issuance.
+    OTHER (str): Unclassified corporate actions.
 """
 
 import re
+from typing import Literal
 
-__all__ = ["CORP_ACTION_TYPES", "normalize_ticker"]
+__all__ = [
+    "CorpActionType",
+    "DIVIDEND",
+    "BONUS_SHARES",
+    "STOCK_DIVIDEND",
+    "EGM",
+    "AGM",
+    "ISSUE_SHARES",
+    "OTHER",
+    "normalize_ticker",
+]
 
-CORP_ACTION_TYPES: dict[str, str] = {
-    "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t": "DIVIDEND",
-    "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu": "BONUS_SHARES",
-    "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu": "STOCK_DIVIDEND",
-    "H\u1ecdp \u0110HC\u0110 b\u1ea5t th\u01b0\u1eddng": "EGM",
-    "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean": "AGM",
-    "Ph\u00e1t h\u00e0nh th\u00eam": "ISSUE_SHARES",
-}
+type CorpActionType = Literal["DIVIDEND", "BONUS_SHARES", "STOCK_DIVIDEND", "EGM", "AGM", "ISSUE_SHARES", "OTHER"]
+
+DIVIDEND: CorpActionType = "DIVIDEND"
+BONUS_SHARES: CorpActionType = "BONUS_SHARES"
+STOCK_DIVIDEND: CorpActionType = "STOCK_DIVIDEND"
+EGM: CorpActionType = "EGM"
+AGM: CorpActionType = "AGM"
+ISSUE_SHARES: CorpActionType = "ISSUE_SHARES"
+OTHER: CorpActionType = "OTHER"
 
 
 def normalize_ticker(ticker: str) -> str:

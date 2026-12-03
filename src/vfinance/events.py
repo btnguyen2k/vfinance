@@ -25,6 +25,7 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
                 .VN. Omit this keyword to include all symbols.
             filter_action_type (str): Restrict results to DIVIDEND,
                 BONUS_SHARES, STOCK_DIVIDEND, EGM, AGM, ISSUE_SHARES, or OTHER.
+                Corresponding string constants are defined in vfinance.utils.
                 Matching ignores case and surrounding whitespace. Unsupported
                 codes match no actions. Omit this keyword to include all types.
             raise_on_error (object): Supplying this keyword re-raises input
@@ -69,7 +70,7 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
             _cache.set(_ACTIONS_CACHE_DOMAIN, "UPCOMING", actions, ttl=_ACTIONS_CACHE_TTL)
         return [
             action
-            for action in actions
+            for action in actions or []
             if (symbol is None or action.symbol == symbol)
             and (action_type is None or action.action_type.upper() == action_type)
         ]

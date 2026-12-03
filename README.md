@@ -180,13 +180,13 @@ across symbols, or combine symbol and action-type filters for a focused view.
 ```python
 import asyncio
 
-from vfinance import events
+from vfinance import events, utils
 
 
 async def main() -> None:
     actions = await events.get_upcoming_corp_actions(
         filter_symbol="FPT.VN",
-        filter_action_type="dividend",
+        filter_action_type=utils.DIVIDEND,
         raise_on_error=True,
     )
     for action in actions:
@@ -196,10 +196,13 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Omit either filter to include all symbols or action types. Action-type codes are
-`DIVIDEND`, `BONUS_SHARES`, `STOCK_DIVIDEND`, `EGM`, `AGM`, `ISSUE_SHARES`,
-and `OTHER`; matching ignores case and surrounding whitespace. Unsupported
-types and filters with no matching actions return `[]`.
+Omit either filter to include all symbols or action types. Action codes are
+available as string constants in `utils`: `DIVIDEND`, `BONUS_SHARES`,
+`STOCK_DIVIDEND`, `EGM`, `AGM`, `ISSUE_SHARES`, and `OTHER`. These seven codes
+form the `utils.CorpActionType` type used by `models.CorpAction`.
+
+Plain string filters also remain supported; matching ignores case and surrounding
+whitespace. Unsupported filter codes and filters with no matching actions return `[]`.
 
 Results are immutable `models.CorpAction` entries with announcement details,
 entitlement dates, scheduled action dates, and applicable cash amounts in VND

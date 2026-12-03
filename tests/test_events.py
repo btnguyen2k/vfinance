@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from vfinance import _cache, events
+from vfinance import _cache, events, utils
 from vfinance.models import CorpAction
 
 
@@ -81,7 +81,16 @@ def test_get_upcoming_corp_actions_normalizes_symbol_filters(
 
 @pytest.mark.parametrize(
     ("action_type", "positions"),
-    [("dividend", [0, 2]), (" BoNuS_sHaReS ", [1]), ("other", [3]), ("SPLIT", []), ("", [])],
+    [
+        (utils.DIVIDEND, [0, 2]),
+        ("dividend", [0, 2]),
+        (utils.BONUS_SHARES, [1]),
+        (" BoNuS_sHaReS ", [1]),
+        (utils.OTHER, [3]),
+        ("other", [3]),
+        ("SPLIT", []),
+        ("", []),
+    ],
 )
 def test_get_upcoming_corp_actions_matches_canonical_action_types_without_case_sensitivity(
     action_type: str, positions: list[int], lookup: AsyncMock, actions: list[CorpAction]

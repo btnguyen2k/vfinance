@@ -29,13 +29,16 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "import vfinance.indices as indices; "
             "import vfinance.models as models; "
             "import vfinance.stocks as stocks; "
+            "import vfinance.utils as utils; "
             "from vfinance._dnse import get_quote, get_sector_members, get_upcoming_corp_actions; "
             "from vfinance.events import get_upcoming_corp_actions; "
             "from vfinance.indices import get_index_members, get_sector_members; "
             "from vfinance.models import CorpAction, StockQuote, SymbolInfo; "
             "from vfinance.stocks import get_info, get_info_multi, get_quote, get_history; "
             "from vfinance._utils import fetch_url_async; "
-            "from vfinance.utils import normalize_ticker; "
+            "from vfinance.utils import AGM, BONUS_SHARES, DIVIDEND, EGM, ISSUE_SHARES, OTHER, "
+            "STOCK_DIVIDEND, CorpActionType, normalize_ticker; "
+            "assert CorpActionType.__module__ == 'vfinance.utils'; "
             "assert all(getattr(cache, name).__module__ == 'vfinance._cache' "
             "for name in cache.__all__); "
             "assert all(getattr(models, name).__module__ == 'vfinance.models' "
@@ -57,6 +60,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "assert cache.get('isolated', 'key') is None; "
             "cache.delete_domain('isolated'); "
             "assert not hasattr(cache, 'LRUCache'); "
+            "assert not hasattr(utils, 'CORP_ACTION_TYPES'); "
             "assert not hasattr(vfinance, 'Cache'); "
             "assert not hasattr(dnse, 'SymbolInfo'); "
             "assert not hasattr(stocks, 'SymbolInfo'); "
@@ -480,6 +484,9 @@ def test_corp_action_serializes_dates_and_validates_normal_json(
 @pytest.mark.parametrize(
     ("field", "value", "error_type"),
     [
+        ("action_type", "SPLIT", "literal_error"),
+        ("action_type", "dividend", "literal_error"),
+        ("action_type", " DIVIDEND ", "literal_error"),
         ("action_date", "2026-12-17T00:00:00+07:00", "datetime_type"),
         ("amount", "1000", "float_type"),
         ("amount", float("inf"), "finite_number"),

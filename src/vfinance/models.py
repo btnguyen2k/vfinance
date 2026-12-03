@@ -4,6 +4,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
+from . import utils
+
 __all__ = ["SymbolInfo", "StockQuote", "CorpAction"]
 
 
@@ -117,8 +119,10 @@ class CorpAction(BaseModel):
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
             Lookup results use uppercase.
         symbol (str): Bare instrument CODE. Lookup results use uppercase.
-        action_type (str): Corporate-action category. Lookups use DIVIDEND,
-            BONUS_SHARES, STOCK_DIVIDEND, EGM, AGM, ISSUE_SHARES, or OTHER.
+        action_type (vfinance.utils.CorpActionType): Corporate-action category.
+            Must be DIVIDEND, BONUS_SHARES, STOCK_DIVIDEND, EGM, AGM,
+            ISSUE_SHARES, or OTHER; values are case-sensitive.
+            Corresponding string constants are defined in vfinance.utils.
         ex_rights_date (datetime.datetime): Ex-rights date for the entitlement.
         ex_rights_date_str (str): Read-only ISO 8601 representation of
             ex_rights_date to seconds, preserving its UTC offset.
@@ -140,15 +144,15 @@ class CorpAction(BaseModel):
 
     Raises:
         pydantic.ValidationError: A stored field is missing, a value has an
-            incorrect type, an amount or ratio is not finite, or an immutable
-            field is changed.
+            incorrect type, the action type is not a supported code, an amount
+            or ratio is not finite, or an immutable field is changed.
     """
 
     model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
 
     exchange: str
     symbol: str
-    action_type: str
+    action_type: utils.CorpActionType
     ex_rights_date: datetime
     record_date: datetime
     action_date: datetime | None

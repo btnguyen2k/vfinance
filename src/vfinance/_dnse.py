@@ -36,6 +36,14 @@ _BASE_URL = "https://api.dnse.com.vn/"
 _CORP_ACTIONS_URL = "https://api-bo.dnse.com.vn/senses-api/corporate-actions"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _SECONDS_PER_DAY = 24 * 60 * 60
+_CORP_ACTION_TYPES: dict[str, utils.CorpActionType] = {
+    "Trả cổ tức bằng tiền mặt": utils.DIVIDEND,
+    "Thưởng cổ phiếu": utils.BONUS_SHARES,
+    "Trả cổ tức bằng cổ phiếu": utils.STOCK_DIVIDEND,
+    "Họp ĐHCĐ bất thường": utils.EGM,
+    "Họp ĐHCĐ thường niên": utils.AGM,
+    "Phát hành thêm": utils.ISSUE_SHARES,
+}
 _CORP_ACTION_NUMBER = r"\d+(?:\.\d{3})*(?:,\d+)?"
 
 
@@ -641,10 +649,10 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
     if raw_action_date is not None and not isinstance(raw_action_date, str):
         raise ValueError("DNSE corporate-action actionDate must be text or null")
     action_date = datetime.fromisoformat(raw_action_date) if raw_action_date else None
-    action_type = utils.CORP_ACTION_TYPES.get(text["name"].strip(), "OTHER")
+    action_type = _CORP_ACTION_TYPES.get(text["name"].strip(), utils.OTHER)
     amount = None
     ratio = None
-    if action_type == "DIVIDEND":
+    if action_type == utils.DIVIDEND:
         match = re.search(
             rf"(?<![\d.,+-])({_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
             text["title"],
@@ -653,7 +661,7 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
         if match is None:
             raise ValueError(f"DNSE corporate-action title for {profile.symbol} is missing a dividend amount")
         amount = _parse_corp_action_number(match[1])
-    elif action_type in {"BONUS_SHARES", "STOCK_DIVIDEND", "ISSUE_SHARES"}:
+    elif action_type in {utils.BONUS_SHARES, utils.STOCK_DIVIDEND, utils.ISSUE_SHARES}:
         match = re.search(
             rf"t[ỷỉ]\s*lệ\s*({_CORP_ACTION_NUMBER})\s*:\s*({_CORP_ACTION_NUMBER})(?![\d.,])",
             text["title"],

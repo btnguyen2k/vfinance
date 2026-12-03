@@ -432,8 +432,14 @@ bare CODE. `filter_action_type` matches canonical action codes without case
 sensitivity or surrounding whitespace; unsupported codes match nothing. Both
 filters must match when combined. Validate supplied filters as strings before
 lookup, and filter after retrieving the shared dataset rather than caching a
-filtered subset. The shared label-to-code catalog lives in
-`utils.CORP_ACTION_TYPES`; the DNSE adapter uses it with an `OTHER` fallback.
+filtered subset. Canonical string constants such as `utils.DIVIDEND` and
+`utils.BONUS_SHARES` are public and remain ordinary strings. Their shared
+`utils.CorpActionType` literal alias types `models.CorpAction.action_type` and
+the adapter mapping values. Model validation rejects unsupported or noncanonical
+codes; `filter_action_type` still accepts arbitrary strings for case-insensitive
+matching. The DNSE adapter keeps its human-readable
+label-to-code mapping private in `_dnse._CORP_ACTION_TYPES`, referencing these
+constants and falling back to `utils.OTHER`.
 
 The private adapter fetches 100-row pages from the anonymous corporate-action
 feed until an empty page, preserving first-seen order and deduplicating by event
