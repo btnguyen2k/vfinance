@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
-from . import _utils, models, utils
+from . import _dnse_mqtt, _utils, models, utils
 
 __all__ = [
     "get_info",
@@ -27,6 +27,7 @@ __all__ = [
     "get_corp_actions_history",
     "get_index_members",
     "get_sector_members",
+    "get_all_sector_snapshots",
     "get_upcoming_corp_actions",
 ]
 
@@ -46,6 +47,16 @@ _INDEX_EXCHANGES = {
     "HNX": "HNX",
     "HNX30": "HNX",
     "UPCOM": "UPCOM",
+}
+_SECTOR_RETURN_FIELDS = {
+    "1d": "volatility",
+    "7d": "volatility_7d",
+    "1m": "volatility_1m",
+    "3m": "volatility_3m",
+    "6m": "volatility_6m",
+    "1y": "volatility_1y",
+    "3y": "volatility_3y",
+    "5y": "volatility_5y",
 }
 _CORP_ACTION_TYPES: dict[str, utils.CorpActionType] = {
     "trả cổ tức bằng tiền mặt": utils.DIVIDEND,
@@ -947,3 +958,62 @@ def _parse_corp_action_number(value: str) -> float:
     if not math.isfinite(number):
         raise ValueError("DNSE corporate-action amounts and ratios must be finite")
     return number
+
+
+async def get_all_sector_snapshots(**kwargs: object) -> dict[str, models.SectorVolatility]:
+    """Retrieve one normalized snapshot of all reported VN stock-market sectors from DNSE/Entrade API.
+
+    Args:
+        **kwargs (object): Reserved lookup preferences. All keywords are ignored.
+
+    Returns:
+        dict[str, vfinance.models.SectorVolatility]: Immutable snapshots keyed
+            by the reported sector slug, with Asia/Ho_Chi_Minh timestamps.
+            Price returns remain percentage points, volume is multiplied by
+            10 into shares, market capitalization is unchanged in VND, and
+            gross traded value is multiplied by 1,000,000,000 into VND.
+            Returns an empty dict for a valid empty sector list.
+
+    Raises:
+        ConnectionError: The MQTT connection fails or closes before a snapshot.
+        RuntimeError: The broker rejects the connection or subscription.
+        TimeoutError: No snapshot arrives within the 20-second receive deadline.
+        OSError: A socket connection, TLS negotiation, or data transfer fails.
+        paho.mqtt.client.WebsocketConnectionError: The WebSocket upgrade fails.
+        google.protobuf.message.DecodeError: The message is not valid Protobuf.
+        ValueError: A message type, payload, sector name/slug, timestamp, or
+            return-period mapping is invalid, or sector slugs are duplicated.
+        pydantic.ValidationError: A snapshot field is invalid or non-finite.
+        asyncio.CancelledError: The awaiting task is canceled. The worker
+            closes its owned connection after any in-flight blocking operation
+            finishes.
+    """
+    snapshot = await _dnse_mqtt.fetch_sector_snapshot()
+    result: dict[str, models.SectorVolatility] = {}
+    for sector in snapshot.data:
+        slug = sector.slug
+        if not slug.strip() or not sector.name.strip():
+            raise ValueError("DNSE sector snapshot is missing its name or slug")
+        if slug in result:
+            raise ValueError(f"DNSE sector snapshot contains duplicate slug {slug!r}")
+        if sector.time is None:
+            raise ValueError(f"DNSE sector {slug!r} is missing its timestamp")
+        keys = sector.priceVolatilityKey
+        values = sector.priceVolatilityValue
+        if len(keys) != len(values) or len(set(keys)) != len(keys):
+            raise ValueError(f"DNSE sector {slug!r} has an invalid return-period mapping")
+        returns = dict(zip(keys, values, strict=True))
+        missing = _SECTOR_RETURN_FIELDS.keys() - returns.keys()
+        if missing:
+            raise ValueError(f"DNSE sector {slug!r} is missing return periods: {', '.join(sorted(missing))}")
+        result[slug] = models.SectorVolatility(
+            timestamp=sector.time.astimezone(_MARKET_TIMEZONE),
+            sector=sector.name,
+            slug=slug,
+            total_stocks=sector.totalStocks,
+            market_cap=sector.marketCap,
+            volume=sector.volume * 10,
+            gross_trade_value=sector.grossTradeValue * 1_000_000_000,
+            **{field: returns[period] for period, field in _SECTOR_RETURN_FIELDS.items()},
+        )
+    return result

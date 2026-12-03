@@ -213,22 +213,22 @@ may include other listed instruments, not only stocks.
 
 ### Find a sector's members
 
-Use `indices.get_sector_members` to build industry-focused watchlists. Pass an
+Use `sectors.get_sector_members` to build industry-focused watchlists. Pass an
 industry-group name or a sector slug, such as `ngan-hang` for banking. Case,
 punctuation, and repeated whitespace are normalized.
 Returned members use the same bare ticker-code format, such as `["BID", "CTG"]`.
 
 Get supported sector slugs and their Vietnamese industry-group names with
-`await indices.get_sector_list()`.
+`await sectors.get_sector_list()`.
 
 ```python
 import asyncio
 
-from vfinance import indices
+from vfinance import sectors
 
 
 async def main() -> None:
-    members = await indices.get_sector_members("ngan-hang")
+    members = await sectors.get_sector_members("ngan-hang")
     if not members:
         print("Sector membership is unavailable.")
     else:

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 
 from . import utils
 
-__all__ = ["SymbolInfo", "StockQuote", "CorpAction"]
+__all__ = ["SymbolInfo", "StockQuote", "CorpAction", "SectorVolatility"]
 
 
 class SymbolInfo(BaseModel):
@@ -188,6 +188,65 @@ class StockQuote(BaseModel):
     close: float | None = None
     corp_actions: tuple[CorpAction, ...] = ()
     price_adjustment: float | None = None
+
+    @computed_field
+    @property
+    def timestamp_str(self) -> str:
+        """Return YYYY-MM-DDTHH:MM:SS with the timestamp's existing UTC offset."""
+        return self.timestamp.isoformat(timespec="seconds")
+
+
+class SectorVolatility(BaseModel):
+    """Immutable trading activity and price returns for a VN stock-market sector.
+
+    All stored fields are required. Return values use percentage points, so
+    2.44 represents 2.44%, not 0.0244. Market capitalization and traded value
+    use Vietnamese dong (VND), and volume counts shares. All numeric values
+    must be finite. Supplied text and timestamp timezone information are
+    preserved. Undeclared input fields, including timestamp_str, are ignored.
+
+    Attributes:
+        timestamp (datetime.datetime): As-of date and time of the snapshot.
+        timestamp_str (str): Read-only timestamp formatted as YYYY-MM-DDTHH:MM:SS,
+            followed by its unchanged UTC offset, if present.
+        sector (str): Sector name.
+        slug (str): Sector slug.
+        total_stocks (int): Number of constituent stocks.
+        volatility (float): Daily sector price return, in percentage points.
+        market_cap (float): Sector market capitalization in VND.
+        volume (float): Traded volume in shares.
+        gross_trade_value (float): Gross traded value in VND.
+        volatility_7d (float): 7-day price return, in percentage points.
+        volatility_1m (float): 1-month price return, in percentage points.
+        volatility_3m (float): 3-month price return, in percentage points.
+        volatility_6m (float): 6-month price return, in percentage points.
+        volatility_1y (float): 1-year price return, in percentage points.
+        volatility_3y (float): 3-year price return, in percentage points.
+        volatility_5y (float): 5-year price return, in percentage points.
+
+    Raises:
+        pydantic.ValidationError: A stored field is missing, a value has an
+            incorrect type, a numeric value is not finite, or an immutable
+            field is changed.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
+
+    timestamp: datetime
+    sector: str
+    slug: str
+    total_stocks: int
+    volatility: float
+    market_cap: float
+    volume: float
+    gross_trade_value: float
+    volatility_7d: float
+    volatility_1m: float
+    volatility_3m: float
+    volatility_6m: float
+    volatility_1y: float
+    volatility_3y: float
+    volatility_5y: float
 
     @computed_field
     @property

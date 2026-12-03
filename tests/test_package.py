@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 import vfinance
 from vfinance import _dnse
-from vfinance.models import CorpAction, StockQuote, SymbolInfo
+from vfinance.models import CorpAction, SectorVolatility, StockQuote, SymbolInfo
 
 
 @pytest.mark.parametrize(
@@ -31,21 +31,24 @@ def test_package_imports_without_repository_on_python_path(
             "import sys; "
             f"sys.modules.update({dict.fromkeys(unavailable_packages)!r}); "
             "import asyncio; import json; import time; import vfinance; "
+            "from datetime import UTC, datetime; "
             "from importlib.resources import files; "
             "from unittest.mock import AsyncMock; "
             "import vfinance._cache as cache; "
             "import vfinance._dnse as dnse; "
+            "import vfinance._dnse_mqtt as sector_feed; "
             "import vfinance.events as events; "
             "import vfinance.indices as indices; "
             "import vfinance.models as models; "
+            "from vfinance import sectors; "
             "import vfinance.stocks as stocks; "
             "import vfinance.utils as utils; "
-            "from vfinance._dnse import get_corp_actions_history, get_quote, "
+            "from vfinance._dnse import get_all_sector_snapshots, get_corp_actions_history, get_quote, "
             "get_sector_members, get_upcoming_corp_actions; "
             "from vfinance.events import get_upcoming_corp_actions; "
-            "from vfinance.indices import get_index_history, get_index_members, "
-            "get_index_quote, get_sector_list, get_sector_members; "
-            "from vfinance.models import CorpAction, StockQuote, SymbolInfo; "
+            "from vfinance.indices import get_index_history, get_index_members, get_index_quote; "
+            "from vfinance.models import CorpAction, SectorVolatility, StockQuote, SymbolInfo; "
+            "from vfinance.sectors import get_sector_list, get_sector_members; "
             "from vfinance.stocks import get_info, get_info_multi, get_quote, get_history; "
             "from vfinance._utils import HttpResponse, fetch_url_async; "
             "from vfinance.utils import AGM, BONUS_SHARES, DIVIDEND, EGM, ISSUE_SHARES, OTHER, "
@@ -63,6 +66,8 @@ def test_package_imports_without_repository_on_python_path(
             "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
             ".read_text(encoding='utf-8'))['data']; "
             "assert asyncio.run(get_sector_list()); "
+            "dnse.get_sector_members = AsyncMock(return_value=['HOSE:BID', 'ACB.VN']); "
+            "assert asyncio.run(get_sector_members('ngan-hang')) == ['BID', 'ACB']; "
             "dnse._utils.fetch_url_async = AsyncMock(return_value=HttpResponse("
             "status=200, content=json.dumps({'data': "
             "[{'symbol': 'FPT', 'floor': 'HOSE', 'companyName': 'FPT'}]}))); "
@@ -78,8 +83,22 @@ def test_package_imports_without_repository_on_python_path(
             "'o': [1750.0], 'h': [1752.0], 'l': [1749.0], 'c': [1751.0], 'v': [100]})); "
             "history = asyncio.run(get_index_history('VN30', raise_on_error=True)); "
             "assert history is not None and len(history) == 1 and history[0].market_price == 1751.0; "
+            "sector_payload = sector_feed._SectorEnvelope.serialize(sector_feed._SectorEnvelope("
+            "message_type=730, data=sector_feed._ListSectorVolatility(data=[{"
+            "'slug': 'ngan-hang', 'name': 'Banking', 'time': datetime.now(UTC), 'totalStocks': 28, "
+            "'priceVolatilityKey': ['1d', '7d', '1m', '3m', '6m', '1y', '3y', '5y'], "
+            "'priceVolatilityValue': [2.44] * 8, 'volume': 14230.0, "
+            "'marketCap': 1000000000.0, 'grossTradeValue': 1.471765}]))); "
+            "sector_feed._receive_sector_payload = lambda _cancelled: sector_payload; "
+            "sector = asyncio.run(get_all_sector_snapshots())['ngan-hang']; "
+            "assert isinstance(sector, SectorVolatility) and sector.volatility == 2.44; "
+            "assert sector.volume == 142300.0 and sector.gross_trade_value == 1471765000.0; "
             "assert all(getattr(indices, name).__module__ == 'vfinance.indices' "
             "for name in indices.__all__); "
+            "assert all(getattr(sectors, name).__module__ == 'vfinance.sectors' "
+            "for name in sectors.__all__); "
+            "assert not hasattr(indices, 'get_sector_list'); "
+            "assert not hasattr(indices, 'get_sector_members'); "
             "assert all(getattr(stocks, name).__module__ == 'vfinance.stocks' "
             "for name in stocks.__all__); "
             "cache.set('isolated', 'key', 'value'); "
@@ -569,3 +588,52 @@ def test_corp_action_remains_immutable(corp_action_data: dict[str, object]) -> N
 
     with pytest.raises(ValidationError, match="frozen_instance"):
         action.amount = 2000.0
+
+
+@pytest.fixture
+def sector_snapshot_data() -> dict[str, object]:
+    return {
+        "timestamp": datetime(2026, 12, 3, 15, 0, 5, 338329, tzinfo=timezone(timedelta(hours=7))),
+        "sector": "Ng\u00e2n h\u00e0ng",
+        "slug": "ngan-hang",
+        "total_stocks": 28,
+        "volatility": 2.44,
+        "market_cap": 2509221498630320.0,
+        "volume": 142300.0,
+        "gross_trade_value": 1471765000.0,
+        "volatility_7d": 2.41,
+        "volatility_1m": -2.95,
+        "volatility_3m": -10.14,
+        "volatility_6m": -9.73,
+        "volatility_1y": -13.37,
+        "volatility_3y": 44.02,
+        "volatility_5y": 42.54,
+    }
+
+
+def test_sector_volatility_serializes_its_timestamp_and_validates_normal_json(
+    sector_snapshot_data: dict[str, object],
+) -> None:
+    snapshot = SectorVolatility.model_validate(
+        {**sector_snapshot_data, "timestamp_str": "incorrect", "unexpected": "ignored"}
+    )
+
+    assert snapshot.timestamp_str == "2026-12-03T15:00:05+07:00"
+    assert snapshot.model_dump(round_trip=True) == sector_snapshot_data
+    assert SectorVolatility.model_validate_json(snapshot.model_dump_json()) == snapshot
+    with pytest.raises(ValidationError, match="frozen_instance"):
+        snapshot.volume = 1.0
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("total_stocks", True), ("volume", "142300"), ("volatility", float("nan")), ("market_cap", float("inf"))],
+)
+def test_sector_volatility_rejects_invalid_fields(
+    field: str, value: object, sector_snapshot_data: dict[str, object]
+) -> None:
+    sector_snapshot_data[field] = value
+
+    with pytest.raises(ValidationError) as raised:
+        SectorVolatility.model_validate(sector_snapshot_data)
+    assert raised.value.errors()[0]["loc"] == (field,)

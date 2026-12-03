@@ -3,7 +3,7 @@
 Research dates: **2026-11-30** for the initial corporate-action investigation and
 **2026-12-02** for the extended VNDIRECT/DNSE investigation, live probes, and
 new-listing/IPO follow-up; **2026-12-03** for index quotes/history and
-sector-series feasibility.
+sector-series feasibility, including the heatmap's anonymous sector snapshot feed.
 
 This document records provider capabilities, observed behavior, limitations, and
 integration proposals. It is not a list of implemented or unimplemented public
@@ -14,9 +14,10 @@ trading-flow endpoints. DNSE's anonymous website APIs provide per-symbol
 corporate-action history and a market-wide current/upcoming feed. Its website
 GraphQL supports batched stock snapshots, depth, and index snapshots, but requires
 session-aware handling and field-specific units. Its index chart route supplies
-minute and daily bars; no native price series was verified for sector slugs such
-as `ngan-hang`. DNSE OpenAPI is a separate, documented service whose production
-responses were not verified here.
+minute and daily bars. The heatmap's anonymous MQTT feed supplies sector activity
+snapshots and period returns, but no native sector index level or OHLC history
+was verified for slugs such as `ngan-hang`. DNSE OpenAPI is a separate, documented
+service whose production responses were not verified here.
 
 DNSE and VNDIRECT also expose listing-date metadata. HNX's public auction
 calendar distinguishes SOE IPO auctions from divestments and other public
@@ -492,7 +493,8 @@ an ICB version or equate these codes with DNSE's GICS industry groups.
 
 The following are distinct from `openapi.dnse.com.vn`. Corporate-action routes use
 `https://api-bo.dnse.com.vn/senses-api`; the GraphQL, profile, and chart routes
-below use `https://api.dnse.com.vn`.
+below use `https://api.dnse.com.vn`. The heatmap snapshot feed instead uses MQTT
+over WebSocket.
 
 | Route or operation                                                    | Observed result                                                                                                                                                                                                  | Cases                      |
 |-----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|
@@ -506,6 +508,7 @@ below use `https://api.dnse.com.vn`.
 | `GetLatestKrxMarketIndexByIndexName`                                  | Anonymous VN30 snapshot with index value, previous close, reported high/low, cumulative volume, and timestamp.                                                                                                   | Index/sector follow-up     |
 | `GET /chart-api/v2/ohlcs/index`                                       | VN30 minute and daily OHLCV; a five-year request returned 1,242 daily bars. VNINDEX daily bars also worked. Current-day-only daily requests returned empty arrays.                                               | Index/sector follow-up     |
 | `GET /market-api/gics/sectors/ngan-hang`                              | Sector name, ID, and 28 member symbols only; no aggregate price or OHLC fields.                                                                                                                                  | Index/sector follow-up     |
+| MQTT `stats/sector/volatility` at `wss://datafeed.dnse.com.vn/wss` | Anonymous binary Protobuf snapshots with sector volume, traded value, market capitalization, stock counts, and period returns; 22 sectors observed. | Sector heatmap follow-up |
 
 #### Corporate-action follow-up: upcoming feed and per-symbol history
 
@@ -670,14 +673,15 @@ establish the behavior of minute resolutions.
 #### Index and sector quotes/history follow-up (2026-12-03)
 
 Anonymous requests verified index snapshots and candles at `api.dnse.com.vn`.
-These are website APIs, not the separate OpenAPI REST routes documented below.
+The v2 heatmap also supplied anonymous sector snapshots over MQTT/WebSocket.
+These are website feeds, not the separate OpenAPI REST routes documented below.
 
 | Requirement | Finding |
 |-------------|---------|
 | Index quote, such as VN30 | Supported: a latest-index GraphQL snapshot and one-minute OHLCV candles were verified. |
 | Index quote history | Supported: daily OHLCV candles with Unix-second date-range parameters were verified. |
-| Sector quote, such as `ngan-hang` | No native matching price series verified. The sector endpoint and website page expose a constituent stock list/board. |
-| Sector quote history | No native matching history series verified. A separately verified provider index or an explicitly defined synthetic basket is needed. |
+| Sector quote, such as `ngan-hang` | Native activity snapshots verified via MQTT: traded value, volume, market capitalization, stock counts, and period returns. A sector index level or OHLC quote was not verified. |
+| Sector quote history | Period returns are available, but no daily sector OHLC history series was verified. A separately verified provider index or an explicitly defined synthetic basket is still needed for a price series. |
 
 **Latest index snapshot.** POST the following document as the JSON `query` value
 to `https://api.dnse.com.vn/price-api/query`, with
@@ -733,11 +737,91 @@ adapter's x 1,000 price conversion. The stock GraphQL volume/value conversions
 above were not independently established for index snapshots and must not be
 reused without validation.
 
-**Sector-series boundary.** The [banking-sector endpoint][dnse-banking-sector]
+**Native sector activity snapshots.** The [v2 sector heatmap][dnse-sector-heatmap]
+uses an MQTT feed rather than a sector REST OHLC endpoint. Its
+[frontend connection/topic definitions][dnse-sector-feed-client] identify:
+
+| Item | Verified value |
+|------|----------------|
+| WebSocket endpoint | `wss://datafeed.dnse.com.vn/wss` |
+| Protocol | MQTT 3.1.1, WebSocket subprotocol `mqtt` |
+| All-sector snapshot topic | `stats/sector/volatility` |
+| Banking constituent-stock topic | `stats/stock/volatility/ngan-hang` |
+
+On 2026-12-03, anonymous connect, subscribe, and snapshot receipt succeeded
+without a username/password, account token, cookies, or browser session. A
+one-shot Python probe using `aiomqtt` and `proto-plus` decoded **22 sectors**,
+including `slug="ngan-hang"` with **28 stocks**. Its top-level snapshot timestamp
+was `2026-12-03T08:00:05.338894943Z`; retain provider as-of time separately from
+retrieval time. Filter the all-sector list by `slug` for one sector; the banking
+stock topic returns constituents, not the aggregate banking snapshot.
+
+Messages are **binary Protocol Buffers, not JSON**. The envelope's field 1
+carries a message-type number; field 2 contains the payload. The all-sector
+snapshot had message type **730**, with a `ListSectorVolatility` payload. The
+[published socket worker][dnse-sector-protobuf-worker] defines these payload
+fields (`-` means the field is absent from that message):
+
+| Field | `SectorVolatility` field number | `ListSectorVolatility` field number | Type |
+|-------|---------------------------------|-------------------------------------|------|
+| `data` | - | 1 | Repeated `SectorVolatility` |
+| `id` | 1 | - | String |
+| `slug` | 2 | - | String |
+| `name` | 3 | - | String |
+| `priceVolatilityKey` | 4 | 3 | Repeated string |
+| `priceVolatilityValue` | 5 | 4 | Repeated double |
+| `matchPrice` | 6 | 5 | Double |
+| `volume` | 7 | 6 | Double |
+| `marketCap` | 8 | 7 | Double |
+| `totalStocks` | 9 | 8 | int32 |
+| `priceChangeToday` | 10 | - | Double |
+| `grossTradeValue` | 11 | 9 | Double |
+| `time` | 12 | 2 | Timestamp with seconds/nanoseconds |
+
+The observed return keys were
+`["1d", "7d", "1m", "3m", "6m", "1y", "3y", "5y"]`, aligned with
+`priceVolatilityValue`. The [UI data mapping][dnse-sector-heatmap-client] and
+[chart sizing][dnse-sector-heatmap-chart] show that `type=value` sizes tiles by
+`grossTradeValue`; volume and market-cap modes use `volume` and `marketCap`.
+Sector percentage labels/colors use `priceVolatilityValue[0]`, the daily price
+return in the captured data. They are **not percentage changes in the selected
+turnover, volume, or capitalization metric**. Period returns do not provide
+daily OHLC bars or establish a sector index's price level.
+
+The constituent topic uses a **different schema**: `ListStockVolatility` has
+`data` (field 1, repeated `StockVolatility`) and `time` (field 2, Timestamp).
+`StockVolatility` fields are `1 symbol` (string), `2 priceChangePrevSession`,
+`3 matchPrice`, `4 volume`, `5 marketCap`, `6 highLimitPrice`,
+`7 referencePrice`, `8 lowLimitPrice`, `9 changed`, `10 closePrice`,
+`11 expectedTradePrice`, `12 symbolMatchPrice`, `13 tradingSessionId`, and
+`14 grossTradeValue`; all except `symbol` are doubles. Do not decode this topic
+with the sector schema or assume its envelope type is 730. Protobuf can skip
+unknown fields, so a decode without an exception does not prove a schema match.
+
+An ABB constituent probe matched MQTT `symbolMatchPrice`, `volume`, and
+`grossTradeValue` to stock GraphQL `matchPrice`, `totalVolumeTraded`, and
+`grossTradeAmount`, respectively. The same MQTT record's `matchPrice` differed
+from `symbolMatchPrice`. This does not independently calibrate sector aggregate
+units. The explicitly agreed sector-adapter normalization contract is:
+
+| Field | Normalization |
+|-------|---------------|
+| Price returns | Unchanged; 2.44 means 2.44% |
+| `volume` | Multiply by 10 into shares |
+| `marketCap` | Unchanged in VND |
+| `grossTradeValue` | Multiply by 1,000,000,000 into VND |
+
+These conversions are the integration contract, not independent aggregate-unit
+verification from the constituent probe. The sector `matchPrice` and
+`priceChangeToday` meanings remain unverified; do not map the snapshot directly
+into `StockQuote` as a validated price/OHLC quote.
+
+**Sector price-series boundary.** The [banking-sector endpoint][dnse-banking-sector]
 returned only `name`, `sectorId="12"`, and **28 member symbols**. The inspected
 [sector-page JavaScript][dnse-sector-page-client] fetches those symbols and
 passes them to a constituent stock board; it does not establish a sector index
-price or history series.
+price or history series. That board is distinct from the v2 heatmap's native
+activity snapshot feed.
 
 For the same recent daily window, `/chart-api/v2/ohlcs/index` with
 `symbol=ngan-hang` returned HTTP 400 and `invalid symbol`. The tested
@@ -747,11 +831,14 @@ negative findings, not proof that no other route or provider exposes a matching
 sector index.
 
 **Integration recommendation.** DNSE is suitable for index quote/history
-adapters, with index-specific price units and supported-symbol handling. Sector
-quotes/history require a verified mapping to a provider-defined index or a
-synthetic-index methodology covering weights, base level, historical membership,
-rebalancing, and corporate-action treatment. Sector membership alone is not a
-price series, and today's constituents do not establish a historical basket.
+adapters, with index-specific price units and supported-symbol handling. Native
+sector activity snapshots are available without constructing a basket and use
+the separate `models.SectorVolatility` model under the normalization contract
+above. Sector index-level quotes and OHLC history still require a verified
+mapping to a provider-defined index or a synthetic-index methodology covering
+weights, base level, historical membership, rebalancing, and corporate-action
+treatment. Sector membership alone is not a price series, and today's
+constituents do not establish a historical basket.
 
 ### Cross-source price, adjustment, and volume checks
 
@@ -874,7 +961,8 @@ resolve provider usage rights.
 - [ ] Independently verify per-trade and depth quantity units, remaining instrument/board coverage, and session/sentinel-price enumerations. Do not generalize the verified cumulative/foreign conversions without fixtures.
 - [ ] Investigate volume-definition differences for SHS/QNS and behavior of current-day daily versus minute bars.
 - [ ] Add index quote/history adapters using the verified website APIs; validate supported index aliases, point-based prices, snapshot/candle alignment, volume/value units, and off-hours behavior independently of stock adapters.
-- [ ] Before adding sector quotes/history, verify a matching provider series or define synthetic-index weights, base level, historical membership/rebalancing, and corporate-action treatment.
+- [ ] Before exposing sector activity snapshots publicly, independently cross-check aggregate unit conversions, `matchPrice`/`priceChangeToday` meanings, update cadence, off-hours freshness, and missing-data behavior in the MQTT feed.
+- [ ] Before adding sector index-level quotes or OHLC history, verify a matching provider series or define synthetic-index weights, base level, historical membership/rebalancing, and corporate-action treatment.
 - [ ] Resolve financial item/model definitions, item-specific units, restatements, and publication-time availability before adding fundamental-data models.
 - [ ] Keep VNDIRECT classification codes/version separate from DNSE GICS until an authoritative mapping is available.
 - [ ] Treat ownership records and news as dated, licensed data; settle privacy, attribution, and content-reuse requirements before exposing them.
@@ -891,6 +979,11 @@ resolve provider usage rights.
 [dnse-vn30-minute]: https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=VN30&resolution=1&from=1796230800&to=1796273782
 [dnse-banking-sector]: https://api.dnse.com.vn/market-api/gics/sectors/ngan-hang
 [dnse-sector-page-client]: https://banggia.dnse.com.vn/_app/immutable/nodes/8.CVZevzDS.js
+[dnse-sector-heatmap]: https://banggia.dnse.com.vn/v2/nganh/bieu-do-nhiet?type=value
+[dnse-sector-feed-client]: https://banggia.dnse.com.vn/v2/_next/static/chunks/2mny5c8d9slyn.js
+[dnse-sector-heatmap-client]: https://banggia.dnse.com.vn/v2/_next/static/chunks/2mu6byo-_1e0y.js
+[dnse-sector-heatmap-chart]: https://banggia.dnse.com.vn/v2/_next/static/chunks/2_r69dr121vij.js
+[dnse-sector-protobuf-worker]: https://banggia.dnse.com.vn/v2/assets/socketWorker.3c8a27e4.js
 [dnse-new-listed]: https://api.dnse.com.vn/market-api/tickers/new-listed?listedDate=2026-11-01&groupType=STOCK
 [vndirect-new-listed]: https://api-finfo.vndirect.com.vn/v4/stocks?q=type:STOCK~listedDate:gte:2026-01-01&sort=listedDate:desc&size=5
 [hnx-auction-calendar]: https://hnx.vn/vi-vn/dau-gia/lich-dau-gia.html

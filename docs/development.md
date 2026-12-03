@@ -21,8 +21,9 @@ vfinance
 |       |-- _dnse.py        # Private DNSE/Entrade data adapter
 |       |-- _utils.py       # Private async HTTP utilities
 |       |-- events.py       # Public corporate-action lookups and filtering
-|       |-- indices.py      # Public index and exchange membership
+|       |-- indices.py      # Public index lookups and exchange membership
 |       |-- models.py       # Shared business data models
+|       |-- sectors.py      # Public sector discovery and membership
 |       |-- stocks.py       # Public symbol information, quote, and history APIs
 |       |-- utils.py        # Ticker normalization and corporate-action categories
 |       `-- py.typed        # PEP 561 typing marker
@@ -32,6 +33,7 @@ vfinance
 |   |-- test_events.py      # Corporate-action filtering, caching, and errors
 |   |-- test_indices.py     # Public membership delegation, caching, and errors
 |   |-- test_package.py     # Installation and package-data smoke tests
+|   |-- test_sectors.py     # Public sector discovery, caching, and errors
 |   |-- test_stocks.py      # Public stock API delegation, caching, and errors
 |   |-- test_ticker_utils.py # Public ticker normalization
 |   `-- test_utils.py       # HTTP helper behavior and error handling
@@ -153,10 +155,14 @@ Omitting `close` leaves it as `None`, indicating trading is ongoing and the clos
 price is not finalized. Like `SymbolInfo`, it is immutable. Import it from
 `vfinance.models`, not the package root or an API module.
 
-Both models inherit from Pydantic v2 `BaseModel`. Constructors use keyword
+`vfinance.models.SectorVolatility` represents one sector's trading activity and
+price returns. All stored fields are required. Its computed `timestamp_str`
+uses the same timestamp formatting as `StockQuote`.
+
+The business models inherit from Pydantic v2 `BaseModel`. Constructors use keyword
 arguments and strict type validation; numeric strings and boolean volumes are
 not accepted. Undeclared input fields are ignored and omitted from serialized
-output. Non-finite prices are rejected with `pydantic.ValidationError`.
+output. Non-finite numeric values are rejected with `pydantic.ValidationError`.
 Source-specific parsing and normalization remain in the adapters; models do not
 change text case or strip supplied whitespace.
 
@@ -172,8 +178,8 @@ info_json = info.model_dump_json()
 restored = SymbolInfo.model_validate_json(info_json)
 ```
 
-`StockQuote.timestamp_str` is computed from `timestamp`; supplied input values
-are ignored. Normal dumps include it, so
+`StockQuote.timestamp_str` and `SectorVolatility.timestamp_str` are computed
+from `timestamp`; supplied input values are ignored. Normal dumps include it, so
 `StockQuote.model_validate_json(quote.model_dump_json())` accepts a quote's JSON
 and recomputes the field from the validated timestamp. Use
 `quote.model_dump_json(round_trip=True)` to omit computed output fields.
@@ -497,7 +503,10 @@ Package initialization loads only `data` into `vfinance._dnse.DNSE_GICS_SECTORS`
 mapping industry-group labels to DNSE slugs. Missing, unreadable, invalid JSON,
 or missing/invalid `data` produces an empty dict instead of preventing imports.
 
-`vfinance.indices.get_sector_list()` returns a fresh slug-to-name dictionary
+Public sector lookups are defined in `vfinance.sectors`, not re-exported from
+`vfinance.indices`.
+
+`vfinance.sectors.get_sector_list()` returns a fresh slug-to-name dictionary
 from this mapping without HTTP requests or additional caching. Labels are
 preserved, and an empty mapping yields `{}`. Mutating the result does not
 change the shared definitions or later lookups.
@@ -508,7 +517,7 @@ mapping, ignoring input case and surrounding whitespace. It requests
 order. Unsupported inputs, unavailable mappings, HTTP/transport/decoding errors,
 and invalid symbol lists return `[]`; cancellation propagates unchanged.
 
-`vfinance.indices.get_sector_members(sector)` first tries the sanitized uppercase
+`vfinance.sectors.get_sector_members(sector)` first tries the sanitized uppercase
 industry-group name, then a lowercase hyphen-separated slug. ASCII and Unicode
 punctuation become word separators, repeated whitespace is collapsed, and
 Vietnamese accents are retained. The resolved slug is passed to the private
@@ -517,9 +526,40 @@ ticker-code format as public index membership before caching.
 
 Non-empty results are cached in `SECTOR-MEMBERS` for 604800 seconds (7 days),
 keyed by the resolved slug so name and slug variants share membership. Every call
-returns a fresh list; empty results and failures are not cached. Wrapper logging,
-ignored keywords, presence-based `raise_on_error`, and cancellation follow
-the public index-membership API.
+returns a fresh list; empty results and failures are not cached. Wrapper logging
+uses `vfinance.sectors`. Ignored keywords, presence-based `raise_on_error`, and
+cancellation follow the public index-membership API.
+
+## Sector snapshots
+
+`vfinance._dnse.get_all_sector_snapshots(**kwargs)` retrieves one all-sector
+snapshot and returns immutable `models.SectorVolatility` objects keyed by sector
+slug. All keywords are ignored. A valid empty sector list returns `{}`; this
+private adapter has no cache or public wrapper.
+
+`vfinance._dnse_mqtt` connects anonymously to
+`wss://datafeed.dnse.com.vn/wss`, subscribes to `stats/sector/volatility`, and
+decodes the type-730 Protobuf envelope. Each sector's own timestamp is converted
+to Asia/Ho_Chi_Minh, rather than replaced with retrieval time or the enclosing
+list's timestamp.
+
+The adapter matches returns by their period keys, not array positions. It
+requires `1d`, `7d`, `1m`, `3m`, `6m`, `1y`, `3y`, and `5y`; additional periods
+are ignored. Returns remain percentage points, so 2.44 means 2.44%. Volume is
+multiplied by 10 into shares, market capitalization remains unchanged in VND,
+and gross traded value is multiplied by 1,000,000,000 into VND. No extra rounding
+is applied. These activity snapshots do not establish sector index levels or
+OHLC history.
+
+Each lookup owns a Paho MQTT client and its TLS/WebSocket connection. Blocking
+connection and receive work runs through `asyncio.to_thread`, so ordinary
+`asyncio.run` works on Windows without replacing the caller's event-loop policy.
+A 20-second monotonic receive deadline bounds polling. Cancellation signals the
+worker to stop; any in-flight blocking operation must return before the worker
+can disconnect and close its socket. Connection, subscription, decoding, and
+validation failures propagate without logging or fallback data. Missing names,
+slugs, timestamps, required periods, duplicate slugs, and malformed period
+mappings are rejected; model validation rejects non-finite normalized values.
 
 ## Corporate actions
 
