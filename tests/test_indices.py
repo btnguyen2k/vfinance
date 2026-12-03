@@ -1,8 +1,8 @@
 import asyncio
 import json
 import logging
-from datetime import datetime
-from unittest.mock import AsyncMock, Mock
+from datetime import datetime, timedelta, tzinfo
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -451,6 +451,295 @@ def test_get_index_quote_delegates_to_the_http_backed_adapter(
         .args[0]
         .startswith("https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=VN30&resolution=1&")
     )
+
+
+@pytest.fixture
+def history_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    now = datetime.fromisoformat("2026-11-30T10:30:00+07:00")
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return now.astimezone(tz) if tz is not None else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(indices, "datetime", FixedDateTime)
+    return now
+
+
+@pytest.fixture
+def history_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    lookup = AsyncMock()
+    monkeypatch.setattr(indices._dnse, "get_index_history", lookup)
+    return lookup
+
+
+@pytest.fixture
+def index_history(history_now: datetime, index_quote: StockQuote) -> list[StockQuote]:
+    end = history_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return [index_quote.model_copy(update={"timestamp": end - timedelta(days=days)}) for days in (35, 30, 5, 3, 0)]
+
+
+def test_get_index_history_shares_five_year_data_and_filters_each_window(
+    history_lookup: AsyncMock, index_history: list[StockQuote]
+) -> None:
+    history_lookup.return_value = list(reversed(index_history))
+
+    assert asyncio.run(indices.get_index_history(" vn30 ", 1)) == []
+    assert asyncio.run(indices.get_index_history("VN30", 5)) == index_history[2:4]
+    assert (
+        asyncio.run(indices.get_index_history("vn30", 60, unrelated=True, include_exchange_prefix=True))
+        == index_history[:4]
+    )
+    history_lookup.assert_awaited_once_with(" vn30 ", 1826)
+    assert _cache.get("INDEX-HISTORY", "VN30") == index_history
+    assert _cache.get("INDEX-QUOTE", "VN30") is None
+    assert _cache.get("STOCK-HISTORY", "VN30") is None
+
+
+def test_get_index_history_keeps_indices_separate(history_lookup: AsyncMock, index_history: list[StockQuote]) -> None:
+    other_history = [quote.model_copy(update={"symbol": "HNX30", "exchange": "HNX"}) for quote in index_history]
+    history_lookup.side_effect = [index_history, other_history]
+
+    assert asyncio.run(indices.get_index_history("VN30")) == index_history[1:4]
+    assert asyncio.run(indices.get_index_history("HNX30")) == other_history[1:4]
+    assert asyncio.run(indices.get_index_history("vn30")) == index_history[1:4]
+    assert history_lookup.await_args_list == [call("VN30", 1826), call("HNX30", 1826)]
+
+
+@pytest.mark.parametrize("num_days", [0, -7])
+def test_get_index_history_defaults_non_positive_windows_to_thirty_days(
+    num_days: int, history_lookup: AsyncMock, index_history: list[StockQuote]
+) -> None:
+    history_lookup.return_value = index_history
+
+    assert asyncio.run(indices.get_index_history("VN30", num_days)) == index_history[1:4]
+    assert asyncio.run(indices.get_index_history("vn30", 30)) == index_history[1:4]
+    history_lookup.assert_awaited_once_with("VN30", 1826)
+
+
+def test_get_index_history_returns_a_new_list_without_exposing_cached_data(
+    history_lookup: AsyncMock, index_history: list[StockQuote]
+) -> None:
+    history_lookup.return_value = index_history
+
+    result = asyncio.run(indices.get_index_history("VN30", 60))
+
+    assert result is not None
+    assert result == index_history[:4]
+    result.clear()
+    assert asyncio.run(indices.get_index_history("vn30", 60)) == index_history[:4]
+    assert _cache.get("INDEX-HISTORY", "VN30") == index_history
+    history_lookup.assert_awaited_once()
+
+
+def test_get_index_history_refreshes_after_seven_days_without_renewing_expiry(
+    monkeypatch: pytest.MonkeyPatch, history_lookup: AsyncMock, index_history: list[StockQuote]
+) -> None:
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(_cache, "monotonic", clock)
+    updated = [quote.model_copy(update={"market_price": 1754.0, "close": 1754.0}) for quote in index_history]
+    history_lookup.side_effect = [index_history, updated]
+
+    assert asyncio.run(indices.get_index_history("VN30")) == index_history[1:4]
+    clock.return_value = 100.0 + 604800 - 1
+    assert asyncio.run(indices.get_index_history("vn30")) == index_history[1:4]
+    clock.return_value = 100.0 + 604800
+    assert asyncio.run(indices.get_index_history(" VN30 ")) == updated[1:4]
+    assert history_lookup.await_count == 2
+
+
+def test_get_index_history_rechecks_calendar_bounds_without_daily_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+    history_now: datetime,
+    history_lookup: AsyncMock,
+    index_history: list[StockQuote],
+) -> None:
+    history_lookup.return_value = index_history[:-1]
+    assert asyncio.run(indices.get_index_history("VN30")) == index_history[1:4]
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = history_now + timedelta(days=1)
+    monkeypatch.setattr(indices, "datetime", clock)
+
+    assert asyncio.run(indices.get_index_history("vn30")) == index_history[2:4]
+    history_lookup.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("now", "earliest", "expected_days"),
+    [
+        ("2024-02-29T10:30:00+07:00", "2019-02-28T00:00:00+07:00", 1827),
+        ("2026-11-30T10:30:00+07:00", "2021-11-30T00:00:00+07:00", 1826),
+    ],
+)
+def test_get_index_history_limits_large_windows_with_leap_day_handling(
+    now: str,
+    earliest: str,
+    expected_days: int,
+    monkeypatch: pytest.MonkeyPatch,
+    history_lookup: AsyncMock,
+    index_quote: StockQuote,
+) -> None:
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = datetime.fromisoformat(now)
+    monkeypatch.setattr(indices, "datetime", clock)
+    start = datetime.fromisoformat(earliest)
+    before = index_quote.model_copy(update={"timestamp": start - timedelta(seconds=1)})
+    first = index_quote.model_copy(update={"timestamp": start})
+    latest = index_quote.model_copy(update={"timestamp": clock.now.return_value - timedelta(days=1)})
+    history_lookup.return_value = [before, first, latest]
+
+    assert asyncio.run(indices.get_index_history("VN30", 10**20)) == [first, latest]
+    history_lookup.assert_awaited_once_with("VN30", expected_days)
+
+
+def test_get_index_history_caches_empty_datasets(
+    history_now: datetime, history_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    history_lookup.return_value = []
+
+    assert asyncio.run(indices.get_index_history("VN30")) == []
+    assert asyncio.run(indices.get_index_history("vn30", 60)) == []
+    history_lookup.assert_awaited_once_with("VN30", 1826)
+    assert _cache.get("INDEX-HISTORY", "VN30") == []
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
+def test_get_index_history_retries_unavailable_data_without_logging(
+    kwargs: dict[str, object],
+    history_lookup: AsyncMock,
+    index_history: list[StockQuote],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    history_lookup.side_effect = [None, index_history]
+
+    assert asyncio.run(indices.get_index_history("VN30", **kwargs)) is None
+    assert _cache.get("INDEX-HISTORY", "VN30") is None
+    assert asyncio.run(indices.get_index_history("vn30", **kwargs)) == index_history[1:4]
+    assert history_lookup.await_count == 2
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+def test_get_index_history_logs_and_retries_original_errors(
+    history_lookup: AsyncMock, index_history: list[StockQuote], caplog: pytest.LogCaptureFixture
+) -> None:
+    error = RuntimeError("History lookup failed")
+    history_lookup.side_effect = [error, index_history]
+
+    assert asyncio.run(indices.get_index_history(" vn30 ", 14)) is None
+    assert _cache.get("INDEX-HISTORY", "VN30") is None
+    assert asyncio.run(indices.get_index_history("VN30", 14)) == index_history[2:4]
+    assert asyncio.run(indices.get_index_history("vn30", 14)) == index_history[2:4]
+    assert history_lookup.await_count == 2
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None and record.exc_info[1] is error
+    assert " vn30 " in record.getMessage()
+    assert "num_days=14" in record.getMessage()
+    assert "RuntimeError: History lookup failed" in record.getMessage()
+
+
+@pytest.mark.parametrize("raise_on_error", [False, None, True])
+def test_get_index_history_raises_the_logged_original_error_when_keyword_is_supplied(
+    raise_on_error: object, history_now: datetime, history_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = RuntimeError("History lookup failed")
+    history_lookup.side_effect = error
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(indices.get_index_history("VN30", 14, raise_on_error=raise_on_error))
+
+    assert raised.value is error
+    history_lookup.assert_awaited_once_with("VN30", 1826)
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
+    assert record.exc_info is not None and record.exc_info[1] is error
+
+
+@pytest.mark.parametrize(
+    ("index", "num_days"),
+    [(None, 30), (True, 30), (123, 30), ("VN30", True), ("VN30", False), ("VN30", "30"), ("VN30", 30.0)],
+)
+def test_get_index_history_rejects_invalid_inputs_before_using_the_cache(
+    index: object, num_days: object, history_lookup: AsyncMock, index_history: list[StockQuote]
+) -> None:
+    _cache.set("INDEX-HISTORY", "VN30", index_history)
+
+    assert asyncio.run(indices.get_index_history(index, num_days)) is None  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        asyncio.run(indices.get_index_history(index, num_days, raise_on_error=False))  # type: ignore[arg-type]
+    history_lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", ["", "HOSE", "UNKNOWN", "HOSE:VN30", "VN30.VN"])
+def test_get_index_history_returns_none_for_unsupported_indices_without_http(
+    index: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = AsyncMock()
+    monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
+
+    assert asyncio.run(indices.get_index_history(index, raise_on_error=True)) is None
+    transport.assert_not_awaited()
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
+def test_get_index_history_propagates_cancellation_without_logging_or_caching(
+    kwargs: dict[str, object],
+    history_lookup: AsyncMock,
+    index_history: list[StockQuote],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = asyncio.CancelledError()
+    history_lookup.side_effect = [error, index_history]
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(indices.get_index_history("VN30", **kwargs))
+
+    assert raised.value is error
+    assert _cache.get("INDEX-HISTORY", "VN30") is None
+    assert asyncio.run(indices.get_index_history("VN30")) == index_history[1:4]
+    assert history_lookup.await_count == 2
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+def test_get_index_history_integrates_daily_points_without_stock_lookups(
+    monkeypatch: pytest.MonkeyPatch, history_now: datetime, index_quote: StockQuote
+) -> None:
+    monkeypatch.setattr(indices._dnse, "datetime", indices.datetime)
+    profile_lookup = AsyncMock(side_effect=AssertionError("Unexpected company-profile lookup"))
+    actions_lookup = AsyncMock(side_effect=AssertionError("Unexpected corporate-action lookup"))
+    monkeypatch.setattr(indices._dnse, "get_info", profile_lookup)
+    monkeypatch.setattr(indices._dnse, "get_corp_actions_history", actions_lookup)
+    today = history_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = int(today.timestamp())
+    transport = AsyncMock(
+        return_value=HttpResponse(
+            status=200,
+            content=json.dumps(
+                {
+                    "t": [end - 3 * 86400, end - 35 * 86400],
+                    "o": [1750.0, 1700.0],
+                    "h": [1755.75, 1710.0],
+                    "l": [1748.5, 1690.0],
+                    "c": [1753.25, 1705.0],
+                    "v": [123456, 123],
+                }
+            ),
+        )
+    )
+    monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
+    expected = index_quote.model_copy(
+        update={"timestamp": today - timedelta(days=3), "symbol": "HNX30", "exchange": "HNX"}
+    )
+
+    assert asyncio.run(indices.get_index_history(" hnx30 ", raise_on_error=True)) == [expected]
+    assert asyncio.run(indices.get_index_history("HNX30")) == [expected]
+    transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index"
+        f"?symbol=HNX30&resolution=1D&from={end - 1826 * 86400}&to={end}"
+    )
+    profile_lookup.assert_not_awaited()
+    actions_lookup.assert_not_awaited()
 
 
 @pytest.fixture

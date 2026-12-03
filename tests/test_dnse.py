@@ -1430,6 +1430,193 @@ def test_get_history_propagates_listing_lookup_failures(history_transport: Async
 
 
 @pytest.mark.parametrize(
+    ("index", "symbol", "exchange"),
+    [
+        (" vn30 ", "VN30", "HOSE"),
+        ("vN100", "VN100", "HOSE"),
+        (" vnindex\n", "VNINDEX", "HOSE"),
+        ("hnx", "HNX", "HNX"),
+        (" HnX30 ", "HNX30", "HNX"),
+        (" upcom ", "UPCOM", "UPCOM"),
+    ],
+)
+def test_get_index_history_preserves_daily_points_and_response_order(
+    index: str,
+    symbol: str,
+    exchange: str,
+    quote_now: datetime,
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    history_payload["t"] = [end - 86400, end - 2 * 86400]
+    history_transport.return_value = HttpResponse(status=200, content=json.dumps(history_payload))
+
+    result = asyncio.run(_dnse.get_index_history(index))
+
+    assert result == [
+        StockQuote(
+            timestamp=datetime.fromtimestamp(end - 86400, tz=_dnse._MARKET_TIMEZONE),
+            exchange=exchange,
+            symbol=symbol,
+            market_price=44.7,
+            open=44.0,
+            high=44.9,
+            low=43.9,
+            close=44.7,
+            volume=123,
+        ),
+        StockQuote(
+            timestamp=datetime.fromtimestamp(end - 2 * 86400, tz=_dnse._MARKET_TIMEZONE),
+            exchange=exchange,
+            symbol=symbol,
+            market_price=45.6,
+            open=45.0,
+            high=46.0,
+            low=44.9,
+            close=45.6,
+            volume=456,
+        ),
+    ]
+    history_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index"
+        f"?symbol={symbol}&resolution=1D&from={end - 30 * 86400}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", [None, True, 123, ["VN30"], {}, "", "HOSE", "HNXINDEX", "VN30.VN", "HOSE:VN30"])
+def test_get_index_history_returns_none_for_invalid_indices_before_validating_days(
+    index: object, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_index_history(index, True)) is None  # type: ignore[arg-type]
+    history_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("num_days", [None, True, False, 30.0, "30"])
+def test_get_index_history_rejects_non_integer_days_before_fetching(
+    num_days: object, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    with pytest.raises(TypeError, match="num_days must be an integer"):
+        asyncio.run(_dnse.get_index_history("VN30", num_days))  # type: ignore[arg-type]
+    history_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("num_days", "expected_days"), [(0, 30), (-7, 30), (1, 1), (7, 7)])
+def test_get_index_history_uses_the_requested_midnight_bounded_window(
+    num_days: int,
+    expected_days: int,
+    quote_now: datetime,
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=200,
+        content=json.dumps({field: [] for field in ("t", "o", "h", "l", "c", "v")}),
+    )
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+    assert asyncio.run(_dnse.get_index_history("VN30", num_days)) == []
+    history_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index"
+        f"?symbol=VN30&resolution=1D&from={end - expected_days * 86400}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+def test_get_index_history_preserves_null_and_zero_close_in_points(
+    history_payload: dict[str, object], history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    history_payload["c"] = [None, 0.0]
+    history_transport.return_value = HttpResponse(status=200, content=json.dumps(history_payload))
+
+    result = asyncio.run(_dnse.get_index_history("UPCOM"))
+
+    assert result is not None
+    assert [quote.close for quote in result] == [None, 0.0]
+    assert [quote.market_price for quote in result] == [44.0, 0.0]
+    assert [quote.open for quote in result] == [44.0, 45.0]
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [
+        (404, "Not found"),
+        (200, []),
+        (503, {"message": "Service unavailable"}),
+        (200, {field: None for field in ("t", "o", "h", "l", "c", "v")}),
+        (200, {field: [] for field in ("t", "o", "h", "l", "c")}),
+    ],
+)
+def test_get_index_history_returns_none_for_unavailable_history(
+    status: int, payload: object, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=status, content=payload if isinstance(payload, str) else json.dumps(payload)
+    )
+
+    assert asyncio.run(_dnse.get_index_history("VN30")) is None
+    history_transport.assert_awaited_once()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("v", [123]), ("h", None), ("t", [1, 1e300]), ("l", [43.9, float("inf")]), ("v", [123, 1.5])],
+)
+def test_get_index_history_rejects_malformed_daily_bars(
+    field: str,
+    value: object,
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_payload[field] = value
+    history_transport.return_value = HttpResponse(status=200, content=json.dumps(history_payload))
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_index_history("VN30"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "error_type"),
+    [(503, "Failure", RuntimeError), (200, "{invalid", json.JSONDecodeError), (503, None, RuntimeError)],
+)
+def test_get_index_history_propagates_http_and_json_errors(
+    status: int,
+    content: str | None,
+    error_type: type[Exception],
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=status, content=json.dumps(history_payload) if content is None else content
+    )
+
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_index_history("VN30"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [URLError("Connection failed"), TimeoutError("Timed out"), asyncio.CancelledError()])
+def test_get_index_history_propagates_transport_errors_and_cancellation(
+    error: BaseException, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    history_transport.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_index_history("VN30"))
+    assert raised.value is error
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     ("index_code", "query_code"),
     [
         (" vn30 ", "VN30"),

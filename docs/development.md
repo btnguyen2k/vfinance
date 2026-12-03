@@ -423,6 +423,39 @@ exception type/message, and traceback. They return `None` unless
 exception is re-raised. Other keywords are ignored. Cancellation propagates
 without failure logging or caching.
 
+## Index history
+
+`vfinance.indices.get_index_history(index, num_days=30)` shares a five-calendar-year
+dataset per stripped uppercase index code in `INDEX-HISTORY` for 604800 seconds
+(7 days), including empty datasets. Every call returns a new list ordered oldest
+to newest, filtered to an inclusive start and an exclusive Asia/Ho_Chi_Minh
+midnight today. Non-positive counts use 30 days; booleans and non-integers are
+rejected. Stock and index history use `utils._get_history_window` for the same
+five-year lower bound, including the February 28 fallback on leap-day lookbacks.
+
+Cache reads do not renew expiry, and crossing market midnight does not invalidate
+the dataset. Newly completed sessions can remain absent until expiry. Missing
+history and failures are not cached. Input and lookup exceptions are logged with
+the original index, requested day count, exception type/message, and traceback.
+They return `None` unless `raise_on_error` is supplied, regardless of its value;
+other keywords are ignored. Cancellation propagates without failure logging.
+
+`vfinance._dnse.get_index_history(index, num_days=30)` requests
+`/chart-api/v2/ohlcs/index` with `resolution=1D`. It accepts `VN30`, `VN100`,
+`VNINDEX`, `HNX`, `HNX30`, and `UPCOM`, ignoring case and surrounding whitespace.
+Invalid indices return `None` before validating the day count or making requests.
+For supported indices, the requested calendar-day window and count validation
+match the private stock-history adapter; the private lookup has no five-year cap.
+
+The adapters share daily-bar validation and parsing, but index values remain in
+points rather than being multiplied by 1000. The private index adapter retains
+response order, resolves exchanges from the supported-index mapping, and makes
+no company-profile or corporate-action requests. A null close uses the same
+day's open for `market_price`; corporate actions and price adjustments retain
+their empty/`None` defaults. Empty arrays return `[]`; HTTP 404, missing required
+fields, and all-null arrays return `None`. Other failures propagate as in the
+private stock-history adapter.
+
 ## Index and exchange membership
 
 `vfinance.indices.get_index_members(index_code)` delegates to

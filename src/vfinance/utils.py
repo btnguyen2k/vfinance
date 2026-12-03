@@ -12,6 +12,7 @@ Attributes:
 """
 
 import re
+from datetime import datetime
 from typing import Literal
 
 __all__ = [
@@ -74,3 +75,14 @@ def normalize_ticker(ticker: str) -> str:
     if match is None or match.group(1).endswith(".VN"):
         raise ValueError("Invalid ticker format: use CODE, EXCHANGE:CODE, or CODE.VN")
     return match.group(1)
+
+
+def _get_history_window(today: datetime, num_days: int) -> tuple[int, int, int]:
+    """Return epoch-second window bounds and the five-year request length in days."""
+    try:
+        earliest = today.replace(year=today.year - 5)
+    except ValueError:
+        earliest = today.replace(year=today.year - 5, day=28)
+    end = int(today.timestamp())
+    start = max(int(earliest.timestamp()), end - num_days * 24 * 60 * 60)
+    return start, end, (today - earliest).days

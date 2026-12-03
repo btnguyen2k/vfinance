@@ -1,12 +1,13 @@
-"""Vietnamese market index quotes and index, exchange, and sector membership."""
+"""Vietnamese market index quotes, history, and index, exchange, and sector membership."""
 
 import logging
 import string
 import unicodedata
+from datetime import datetime, timedelta, timezone
 
 from . import _cache, _dnse, models, utils
 
-__all__ = ["get_index_members", "get_index_quote", "get_sector_members", "get_sector_list"]
+__all__ = ["get_index_members", "get_index_quote", "get_index_history", "get_sector_members", "get_sector_list"]
 
 _logger = logging.getLogger(__name__)
 _MEMBERS_CACHE_DOMAIN = "INDEX-MEMBERS"
@@ -14,8 +15,11 @@ _MEMBERS_CACHE_TTL = 24 * 60 * 60
 _INDEX_CACHE_TTL = 7 * 24 * 60 * 60
 _QUOTE_CACHE_DOMAIN = "INDEX-QUOTE"
 _QUOTE_CACHE_TTL = 5 * 60
+_HISTORY_CACHE_DOMAIN = "INDEX-HISTORY"
+_HISTORY_CACHE_TTL = 7 * 24 * 60 * 60
 _SECTOR_CACHE_DOMAIN = "SECTOR-MEMBERS"
 _SECTOR_CACHE_TTL = 7 * 24 * 60 * 60
+_MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _INDEX_EXCHANGES = {
     "VN30": "HOSE",
     "VN100": "HOSE",
@@ -148,6 +152,90 @@ async def get_index_quote(index: str, **kwargs: object) -> models.StockQuote | N
         _logger.exception(
             "Failed to retrieve index quote for index %r: %s: %s",
             index,
+            type(error).__name__,
+            error,
+        )
+        if "raise_on_error" in kwargs:
+            raise
+        return None
+
+
+async def get_index_history(index: str, num_days: int = 30, **kwargs: object) -> list[models.StockQuote] | None:
+    """Retrieve daily VN market index quotes for a recent calendar period.
+
+    Args:
+        index (str): VN30, VN100, VNINDEX, HNX, HNX30, or UPCOM. Matching is
+            case-insensitive and ignores surrounding whitespace.
+        num_days (int): Number of calendar days before today's midnight in
+            Asia/Ho_Chi_Minh. Defaults to 30; non-positive integers also use
+            30. Booleans and non-integers are rejected. Larger windows are
+            limited to the last five calendar years.
+        **kwargs (object): Optional lookup preferences. Supported option:
+            raise_on_error (object): Supplying this keyword re-raises input
+                or lookup exceptions instead of returning None, regardless
+                of its value. Other keywords are ignored.
+
+    Returns:
+        list[vfinance.models.StockQuote] | None: A new list of immutable daily
+            quotes ordered oldest to newest, with an inclusive period start
+            and an exclusive end at today's Asia/Ho_Chi_Minh midnight.
+            Each quote contains the normalized index code, its exchange,
+            a market-timezone timestamp, market and OHLC values in index
+            points, and reported whole-unit volume. A missing close remains
+            None and uses the same day's opening value for market_price.
+            Corporate actions are empty and price_adjustment is None.
+            Returns [] when no quotes are available in the requested period,
+            or None for unsupported indices and unavailable history. Invalid
+            input and lookup failures are logged and also return None unless
+            raise_on_error is supplied. Recently completed trading sessions
+            may not appear immediately.
+
+    Raises:
+        TypeError: index is not a string, or num_days is a boolean or
+            non-integer, and raise_on_error is supplied.
+        ValueError: History values or the HTTP content encoding are invalid
+            and raise_on_error is supplied.
+        RuntimeError: The history lookup fails and raise_on_error is supplied.
+        json.JSONDecodeError: A history response is invalid JSON and
+            raise_on_error is supplied.
+        urllib.error.URLError: A data connection or redirect fails and
+            raise_on_error is supplied.
+        OSError: A data request times out or its response cannot be read and
+            raise_on_error is supplied.
+        http.client.HTTPException: A data response is invalid or incomplete
+            and raise_on_error is supplied.
+        EOFError: A compressed data response is truncated and raise_on_error
+            is supplied.
+        zlib.error: A data response cannot be decompressed and raise_on_error
+            is supplied.
+        Exception: Another lookup failure occurs and raise_on_error is
+            supplied. The original exception is raised.
+        asyncio.CancelledError: The task awaiting this lookup is canceled,
+            regardless of raise_on_error.
+    """
+    try:
+        if isinstance(num_days, bool) or not isinstance(num_days, int):
+            raise TypeError("num_days must be an integer")
+        if not isinstance(index, str):
+            raise TypeError("index must be a string")
+        days = num_days if num_days > 0 else 30
+        key = index.strip().upper()
+        today = datetime.now(_MARKET_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        start, end, history_days = utils._get_history_window(today, days)
+
+        history: list[models.StockQuote] | None = _cache.get(_HISTORY_CACHE_DOMAIN, key)
+        if history is None:
+            history = await _dnse.get_index_history(index, history_days)
+            if history is None:
+                return None
+            history = sorted(history, key=lambda quote: quote.timestamp)
+            _cache.set(_HISTORY_CACHE_DOMAIN, key, history, ttl=_HISTORY_CACHE_TTL)
+        return [quote for quote in history if start <= quote.timestamp.timestamp() < end]
+    except Exception as error:
+        _logger.exception(
+            "Failed to retrieve index history for index %r (num_days=%r): %s: %s",
+            index,
+            num_days,
             type(error).__name__,
             error,
         )

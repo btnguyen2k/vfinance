@@ -12,6 +12,7 @@ Fetch Vietnam stock market data from public sources.
 | **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
 | **Index quotes**       | Monitor supported market benchmarks with index values, OHLC, and volume.                     |
+| **Index history**      | Analyze daily benchmark values, trends, and trading activity.                                 |
 | **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                       |
 | **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                   |
 | **Corporate actions**  | Review announced dividends, share entitlements, issuance, and shareholder meetings.           |
@@ -147,6 +148,37 @@ asyncio.run(main())
 Unsupported codes and unavailable quotes return `None`. Input and lookup failures
 also return `None` by default; supplying `raise_on_error`, regardless of its
 value, re-raises those exceptions.
+
+### Analyze daily index history
+
+Use `indices.get_index_history` to retrieve daily quotes for a supported index.
+Values remain in **index points**.
+
+```python
+import asyncio
+
+from vfinance import indices
+
+
+async def main() -> None:
+    history = await indices.get_index_history("VN30", num_days=30)
+    if history is None:
+        print("Index history is unavailable.")
+    elif not history:
+        print("No daily quotes in this period.")
+    else:
+        for day in history:
+            print(f"{day.timestamp.date()}: {day.market_price:,.2f} points")
+
+
+asyncio.run(main())
+```
+
+Results are ordered oldest to newest for the requested calendar-day window,
+excluding today and limited to the last five years. The default window is 30
+days. Empty periods return `[]`; unsupported indices and unavailable history
+return `None`. Input and lookup failures follow the same `raise_on_error`
+behavior as index quotes.
 
 ### Find an index's members
 

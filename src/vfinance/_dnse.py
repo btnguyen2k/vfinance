@@ -23,6 +23,7 @@ __all__ = [
     "get_quote",
     "get_index_quote",
     "get_history",
+    "get_index_history",
     "get_corp_actions_history",
     "get_index_members",
     "get_sector_members",
@@ -486,16 +487,72 @@ async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote
         zlib.error: A compressed response cannot be decoded.
         asyncio.CancelledError: The task awaiting this lookup is canceled.
     """
+    return await _get_history_from_candles(ticker, num_days)
+
+
+async def get_index_history(index: str, num_days: int = 30) -> list[models.StockQuote] | None:
+    """Retrieve daily VN market index quotes from DNSE/Entrade API.
+
+    Args:
+        index (str): VN30, VN100, VNINDEX, HNX, HNX30, or UPCOM. Matching is
+            case-insensitive and ignores surrounding whitespace. Unsupported
+            or non-string values return None before validating num_days.
+        num_days (int): Number of calendar days to request before today's
+            midnight in Asia/Ho_Chi_Minh. Defaults to 30; non-positive integers
+            also use 30. Booleans and non-integers are rejected.
+
+    Returns:
+        list[vfinance.models.StockQuote] | None: One immutable quote per daily
+            bar, in response order, with the normalized index code, its HOSE,
+            HNX, or UPCOM exchange, Asia/Ho_Chi_Minh timestamps, index-point
+            values, and whole-unit volume. Each close supplies market_price;
+            a null close remains None and uses the same day's opening value
+            for market_price. Corporate actions and price_adjustment retain
+            their empty/None defaults. Empty arrays return []. Unsupported
+            indices, HTTP 404, missing required quote fields, and all-null
+            arrays return None. No company-profile lookup is performed.
+
+    Raises:
+        TypeError: num_days is a boolean or non-integer for a supported index.
+        RuntimeError: The HTTP lookup fails, other than HTTP 404 or an error
+            response without the required quote fields.
+        json.JSONDecodeError: A successful HTTP response is not valid JSON.
+        ValueError: History arrays are inconsistent, a timestamp, price, or
+            volume is invalid, or the HTTP content encoding is unsupported.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(index, str):
+        return None
+    symbol = index.strip().upper()
+    exchange = _INDEX_EXCHANGES.get(symbol)
+    if exchange is None:
+        return None
+    return await _get_history_from_candles(symbol, num_days, index_exchange=exchange)
+
+
+async def _get_history_from_candles(
+    symbol: str, num_days: int, *, index_exchange: str | None = None
+) -> list[models.StockQuote] | None:
     if isinstance(num_days, bool) or not isinstance(num_days, int):
         raise TypeError("num_days must be an integer")
     if num_days <= 0:
         num_days = 30
-    symbol = utils.normalize_ticker(ticker)
+    if index_exchange is None:
+        symbol = utils.normalize_ticker(symbol)
+    instrument_type = "index" if index_exchange is not None else "stock"
+    multiplier = 1 if index_exchange is not None else 1000
     today = datetime.now(_MARKET_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
     end = int(today.timestamp())
     start = end - num_days * _SECONDS_PER_DAY
     response = await _utils.fetch_url_async(
-        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock?symbol={symbol}&resolution=1D&from={start}&to={end}"
+        f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/{instrument_type}"
+        f"?symbol={symbol}&resolution=1D&from={start}&to={end}"
     )
     if response.status == 404:
         return None
@@ -528,8 +585,8 @@ async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote
             quote_time = datetime.fromtimestamp(timestamp, tz=_MARKET_TIMEZONE)
         except (OverflowError, OSError) as error:
             raise ValueError("DNSE history timestamp is out of range") from error
-        open_price = _get_quote_price(opening, "o")
-        close = _get_quote_price(closing, "c") if closing is not None else None
+        open_price = _get_quote_price(opening, "o", multiplier=multiplier)
+        close = _get_quote_price(closing, "c", multiplier=multiplier) if closing is not None else None
         volume = _get_quote_number(volume, "v")
         if volume != int(volume):
             raise ValueError("DNSE history volume must use whole traded units")
@@ -538,17 +595,20 @@ async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote
                 "timestamp": quote_time,
                 "market_price": close if close is not None else open_price,
                 "open": open_price,
-                "high": _get_quote_price(high, "h"),
-                "low": _get_quote_price(low, "l"),
+                "high": _get_quote_price(high, "h", multiplier=multiplier),
+                "low": _get_quote_price(low, "l", multiplier=multiplier),
                 "volume": int(volume),
                 "close": close,
             }
         )
 
-    info = await get_info(symbol)
-    if info is None:
-        return None
-    return [models.StockQuote(exchange=info.exchange, symbol=symbol, **data) for data in history_data]
+    exchange = index_exchange
+    if exchange is None:
+        info = await get_info(symbol)
+        if info is None:
+            return None
+        exchange = info.exchange
+    return [models.StockQuote(exchange=exchange, symbol=symbol, **data) for data in history_data]
 
 
 async def get_corp_actions_history(ticker: str, **kwargs: object) -> list[models.CorpAction]:

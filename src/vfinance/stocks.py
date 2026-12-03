@@ -203,7 +203,7 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
             contain only ASCII letters and cannot be combined with .VN.
         num_days (int): Number of calendar days to request before today's
             midnight in Asia/Ho_Chi_Minh. Defaults to 30; non-positive integers
-            also use 30.
+            also use 30. Booleans and non-integers are rejected.
         **kwargs (object): Optional lookup preferences. Supported option:
             raise_on_error (object): Supplying this keyword requests exceptions
                 on lookup failures instead of None, regardless of its value.
@@ -229,13 +229,27 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
             may not appear immediately.
 
     Raises:
-        TypeError: ticker is not a string or num_days is not an integer, and
+        TypeError: ticker is not a string, or num_days is a boolean or
+            non-integer, and raise_on_error is supplied.
+        ValueError: ticker is malformed, history data or its encoding is
+            invalid, or an action lacks a usable amount or share ratio, and
             raise_on_error is supplied.
-        ValueError: ticker is malformed, history values are invalid, or an
-            action lacks a usable amount or share ratio, and raise_on_error
-            is supplied.
+        RuntimeError: A history or corporate-action lookup fails and
+            raise_on_error is supplied.
+        json.JSONDecodeError: A data response is invalid JSON and
+            raise_on_error is supplied.
         pydantic.ValidationError: Returned quote fields are invalid and
             raise_on_error is supplied.
+        urllib.error.URLError: A data connection or redirect fails and
+            raise_on_error is supplied.
+        OSError: A data request times out or its response cannot be read and
+            raise_on_error is supplied.
+        http.client.HTTPException: A data response is invalid or incomplete
+            and raise_on_error is supplied.
+        EOFError: A compressed data response is truncated and raise_on_error
+            is supplied.
+        zlib.error: A data response cannot be decompressed and raise_on_error
+            is supplied.
         Exception: Another lookup or adjustment failure occurs and
             raise_on_error is supplied. The original exception is raised.
         asyncio.CancelledError: The task awaiting this lookup is canceled.
@@ -246,16 +260,11 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
         days = num_days if num_days > 0 else 30
         key = utils.normalize_ticker(ticker)
         today = datetime.now(_MARKET_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
-        try:
-            earliest = today.replace(year=today.year - 5)
-        except ValueError:
-            earliest = today.replace(year=today.year - 5, day=28)
-        end = int(today.timestamp())
-        start = max(int(earliest.timestamp()), end - days * 24 * 60 * 60)
+        start, end, history_days = utils._get_history_window(today, days)
 
         history = _cache.get(_HISTORY_CACHE_DOMAIN, key)
         if history is None:
-            history = await _dnse.get_history(ticker, (today - earliest).days)
+            history = await _dnse.get_history(ticker, history_days)
             if history is None:
                 return None
             history = sorted(history, key=lambda quote: quote.timestamp)
