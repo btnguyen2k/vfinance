@@ -4,3 +4,4 @@
 #!VERSION=0.3.0
 - feat(events): add upcoming corporate action lookup
 - patch(events): include subscription prices for share issuances
+- feat(stocks): add corporate actions and price adjustments to history

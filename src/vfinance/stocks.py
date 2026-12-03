@@ -1,7 +1,8 @@
 """Vietnamese stock-market profiles, quotes, and history from public sources."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+import math
+from datetime import date, datetime, timedelta, timezone
 
 from . import _cache, _dnse, models, utils
 
@@ -14,6 +15,8 @@ _QUOTE_CACHE_DOMAIN = "STOCK-QUOTE"
 _QUOTE_CACHE_TTL = 5 * 60
 _HISTORY_CACHE_DOMAIN = "STOCK-HISTORY"
 _HISTORY_CACHE_TTL = 7 * 24 * 60 * 60
+_CORP_ACTIONS_HISTORY_CACHE_DOMAIN = "CORP-ACTIONS-HISTORY"
+_HISTORY_ACTION_TYPES = (utils.DIVIDEND, utils.BONUS_SHARES, utils.STOCK_DIVIDEND, utils.ISSUE_SHARES)
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 
 
@@ -211,9 +214,16 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
             to newest within the requested calendar period, ending at midnight
             today in Asia/Ho_Chi_Minh and limited to the last five years.
             Each quote contains the symbol, reported exchange, market and OHLC
-            prices in VND, and volume in traded units. Closing prices may be
-            None if not finalized. Returns an empty list when no quotes are
-            available in the period, or None when the symbol is unavailable.
+            prices in VND, and volume in traded units. Matching cash dividends,
+            bonus shares, stock dividends, and share issuances are attached
+            on their ex-rights date in corp_actions. Actions with equal types,
+            amounts, and ratios on the same date appear only once. The price_adjustment
+            reference price subtracts the sum of independent action reductions
+            from the preceding available daily quote's close, which may fall
+            before the requested period. Quoted OHLC prices are unchanged.
+            Closing prices may be None if not finalized. Returns an empty list
+            when no quotes are available in the period, or None when the symbol
+            is unavailable.
             Invalid input and lookup failures also return None unless
             raise_on_error is supplied. Recently completed trading sessions
             may not appear immediately.
@@ -221,10 +231,13 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
     Raises:
         TypeError: ticker is not a string or num_days is not an integer, and
             raise_on_error is supplied.
-        ValueError: ticker is malformed or history values are invalid, and
+        ValueError: ticker is malformed, history values are invalid, or an
+            action lacks a usable amount or share ratio, and raise_on_error
+            is supplied.
+        pydantic.ValidationError: Returned quote fields are invalid and
             raise_on_error is supplied.
-        Exception: Another lookup failure occurs and raise_on_error is supplied.
-            The original exception is raised.
+        Exception: Another lookup or adjustment failure occurs and
+            raise_on_error is supplied. The original exception is raised.
         asyncio.CancelledError: The task awaiting this lookup is canceled.
     """
     try:
@@ -247,7 +260,48 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
                 return None
             history = sorted(history, key=lambda quote: quote.timestamp)
             _cache.set(_HISTORY_CACHE_DOMAIN, key, history, ttl=_HISTORY_CACHE_TTL)
-        return [quote for quote in history if start <= quote.timestamp.timestamp() < end]
+
+        corp_actions = _cache.get(_CORP_ACTIONS_HISTORY_CACHE_DOMAIN, key)
+        cache_corp_actions = corp_actions is None
+        if cache_corp_actions:
+            corp_actions = list(await _dnse.get_corp_actions_history(key))
+        actions_by_date: dict[date, list[models.CorpAction]] = {}
+        seen_actions: set[tuple[date, utils.CorpActionType, float | None, float | None]] = set()
+        for action in corp_actions:
+            if action.symbol != key or action.action_type not in _HISTORY_ACTION_TYPES:
+                continue
+            ex_rights_date = action.ex_rights_date
+            if ex_rights_date.utcoffset() is None:
+                ex_rights_date = ex_rights_date.replace(tzinfo=_MARKET_TIMEZONE)
+            if start <= ex_rights_date.timestamp() < end:
+                market_date = ex_rights_date.astimezone(_MARKET_TIMEZONE).date()
+                action_key = (market_date, action.action_type, action.amount, action.ratio)
+                if action_key in seen_actions:
+                    continue
+                actions_by_date.setdefault(market_date, []).append(action)
+                seen_actions.add(action_key)
+
+        result: list[models.StockQuote] = []
+        previous_close: float | None = None
+        for quote in history:
+            if start <= quote.timestamp.timestamp() < end:
+                actions = tuple(actions_by_date.get(quote.timestamp.astimezone(_MARKET_TIMEZONE).date(), ()))
+                if actions:
+                    adjustment = (
+                        _calculate_price_adjustment(previous_close, actions) if previous_close is not None else None
+                    )
+                    quote = models.StockQuote.model_validate(
+                        {
+                            **quote.model_dump(round_trip=True),
+                            "corp_actions": actions,
+                            "price_adjustment": adjustment,
+                        }
+                    )
+                result.append(quote)
+            previous_close = quote.close
+        if cache_corp_actions:
+            _cache.set(_CORP_ACTIONS_HISTORY_CACHE_DOMAIN, key, corp_actions, ttl=_HISTORY_CACHE_TTL)
+        return result
     except Exception as error:
         _logger.exception(
             "Failed to retrieve stock history for ticker %r (num_days=%r): %s: %s",
@@ -259,3 +313,27 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
         if "raise_on_error" in kwargs:
             raise
         return None
+
+
+def _calculate_price_adjustment(previous_close: float, actions: tuple[models.CorpAction, ...]) -> float:
+    deltas = []
+    for action in actions:
+        if action.action_type == utils.DIVIDEND:
+            if action.amount is None:
+                raise ValueError(f"{action.action_type} for {action.symbol} is missing an amount")
+            adjusted_price = previous_close - action.amount
+        else:
+            ratio = action.ratio
+            if ratio is None:
+                raise ValueError(f"{action.action_type} for {action.symbol} is missing a share ratio")
+            if ratio == -1:
+                raise ValueError(f"{action.action_type} for {action.symbol} has an invalid share ratio")
+            if action.action_type == utils.ISSUE_SHARES:
+                if action.amount is None:
+                    raise ValueError(f"{action.action_type} for {action.symbol} is missing an issuance price")
+                adjusted_price = (previous_close + ratio * action.amount) / (1 + ratio)
+            else:
+                adjusted_price = previous_close / (1 + ratio)
+        deltas.append(previous_close - adjusted_price)
+    # All reductions use the same prior close; do not compound the actions.
+    return previous_close - math.fsum(deltas)

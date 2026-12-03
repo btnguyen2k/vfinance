@@ -61,53 +61,6 @@ class SymbolInfo(BaseModel):
     industry_group_slug: str | None = None
 
 
-class StockQuote(BaseModel):
-    """Immutable stock prices and traded volume for a trading period.
-
-    All input fields except close are required. Prices are in Vietnamese dong
-    (VND) per traded unit, and volume counts traded units. Prices must be finite.
-    Timestamp timezone information is preserved. Undeclared input fields are ignored.
-
-    Attributes:
-        timestamp (datetime.datetime): Date and time represented by the quote.
-        timestamp_str (str): Timestamp formatted as YYYY-MM-DDTHH:MM:SS,
-            followed by its unchanged UTC offset, if present.
-        exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
-        symbol (str): Traded instrument's bare CODE, such as FPT.
-            Lookup results use uppercase.
-        market_price (float): Latest available market price for the trading period.
-        open (float): Opening price for the trading period.
-        high (float): Highest price reached during the trading period.
-        low (float): Lowest price reached during the trading period.
-        volume (int): Total traded volume for the trading period.
-        close (float | None): Final closing price for the trading period.
-            Might be None while trading is ongoing and the closing price
-            has not been finalized.
-
-    Raises:
-        pydantic.ValidationError: A required field is missing, a value has an
-            incorrect type, a price is not finite, or an immutable field is changed.
-    """
-
-    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
-
-    timestamp: datetime
-    exchange: str
-    symbol: str
-    market_price: float
-    open: float
-    high: float
-    low: float
-    volume: int
-    close: float | None = None
-
-    @computed_field
-    @property
-    def timestamp_str(self) -> str:
-        """Return YYYY-MM-DDTHH:MM:SS with the timestamp's existing UTC offset."""
-        return self.timestamp.isoformat(timespec="seconds")
-
-
 class CorpAction(BaseModel):
     """Immutable corporate action details for a Vietnamese market instrument.
 
@@ -179,3 +132,64 @@ class CorpAction(BaseModel):
     def action_date_str(self) -> str | None:
         """Return the scheduled action date in ISO 8601 format, if available."""
         return self.action_date.isoformat() if self.action_date is not None else None
+
+
+class StockQuote(BaseModel):
+    """Immutable stock prices and traded volume for a trading period.
+
+    All stored fields except close, corp_actions, and price_adjustment are
+    required. Prices are in Vietnamese dong (VND) per traded unit, and volume
+    counts traded units. Prices must be finite.
+    Timestamp timezone information is preserved. Undeclared input fields,
+    including supplied timestamp_str values, are ignored.
+
+    Attributes:
+        timestamp (datetime.datetime): Date and time represented by the quote.
+        timestamp_str (str): Read-only timestamp formatted as YYYY-MM-DDTHH:MM:SS,
+            followed by its unchanged UTC offset, if present.
+        exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
+        symbol (str): Traded instrument's bare CODE, such as FPT.
+            Lookup results use uppercase.
+        market_price (float): Latest available market price for the trading period.
+        open (float): Opening price for the trading period.
+        high (float): Highest price reached during the trading period.
+        low (float): Lowest price reached during the trading period.
+        volume (int): Total traded volume for the trading period.
+        close (float | None): Final closing price for the trading period.
+            Might be None while trading is ongoing and the closing price
+            has not been finalized. Defaults to None.
+        corp_actions (tuple[vfinance.models.CorpAction, ...]): Associated cash
+            dividends, bonus shares, stock dividends, and share issuances whose
+            ex-rights date matches the quote's date. Defaults to an empty tuple.
+        price_adjustment (float | None): Reference price in VND after financial
+            actions. Each action's reduction is calculated independently from
+            the preceding available daily quote's close; the sum of those reductions
+            is subtracted from that close. Does not replace the quoted OHLC
+            prices. Defaults to None. For daily history, remains None when no
+            actions are attached or the preceding close is unavailable.
+
+    Raises:
+        pydantic.ValidationError: A required field is missing, a value has an
+            incorrect type, a price is not finite, a nested corporate action
+            is invalid, or an immutable field is changed.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
+
+    timestamp: datetime
+    exchange: str
+    symbol: str
+    market_price: float
+    open: float
+    high: float
+    low: float
+    volume: int
+    close: float | None = None
+    corp_actions: tuple[CorpAction, ...] = ()
+    price_adjustment: float | None = None
+
+    @computed_field
+    @property
+    def timestamp_str(self) -> str:
+        """Return YYYY-MM-DDTHH:MM:SS with the timestamp's existing UTC offset."""
+        return self.timestamp.isoformat(timespec="seconds")

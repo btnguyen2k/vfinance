@@ -133,9 +133,12 @@ overview is empty and the website remains `None`.
 
 `vfinance.models.StockQuote` contains a `datetime.datetime` timestamp, its
 ISO 8601 `timestamp_str`, exchange, symbol, float-valued `market_price`, `open`,
-`high`, and `low` prices, integer `volume`, and an optional float-valued `close`.
-Prices use VND per traded unit; volume counts traded units. All input fields
-except `close` are required. `timestamp_str` is derived automatically from `timestamp`,
+`high`, and `low` prices, integer `volume`, and optional `close` and
+`price_adjustment` floats. Its `corp_actions` tuple stores associated immutable
+`CorpAction` objects and defaults to empty. Prices use VND per traded unit;
+volume counts traded units. All input fields except `close`, `corp_actions`,
+and `price_adjustment` are required. Both optional prices default to `None`.
+`timestamp_str` is derived automatically from `timestamp`,
 using the fixed `YYYY-MM-DDTHH:MM:SS` layout and the original UTC offset, if present.
 Clock fractional seconds are omitted; seconds or fractions in the UTC offset are
 preserved. The original `timestamp` retains its precision and timezone information.
@@ -332,6 +335,36 @@ February 28 when the target year has no February 29. Different `num_days` values
 filter the same cached dataset rather than fetching or retaining separate
 partial histories. Empty datasets are cached; unavailable symbols and lookup
 errors are not. Reads do not renew expiry.
+
+All per-symbol corporate actions are independently cached in
+`CORP-ACTIONS-HISTORY`, keyed by the same normalized ticker for 604800 seconds.
+Empty action histories are cached, but lookup and calculation failures do not
+populate this cache. Each call filters actions to the same calendar window as
+quotes and retains only `DIVIDEND`, `BONUS_SHARES`, `STOCK_DIVIDEND`, and
+`ISSUE_SHARES`. Match ex-rights dates and quote dates in Asia/Ho_Chi_Minh,
+interpreting timezone-naive action dates as market dates without changing the
+original action objects.
+Same-day actions with equal `action_type`, `amount`, and `ratio` are
+deduplicated, retaining the first matching action regardless of title or other
+metadata. Distinct matching actions are retained in `StockQuote.corp_actions`,
+including multiple actions on one date. Deduplication happens only while
+enriching quotes; the cached corporate-action dataset is unchanged.
+Cached quote objects and OHLC values are also unchanged.
+
+The previous close is the preceding available daily quote's actual `close`,
+including a quote before the requested window when present in the shared
+history. If there is no preceding quote or its close is `None`, attach the
+actions but leave `price_adjustment=None`. Otherwise, with previous close P,
+calculate an independent adjusted price for each action:
+
+- Cash dividend: `P - amount`.
+- Bonus shares or stock dividend: `P / (1 + ratio)`.
+- Share issuance: `(P + ratio * amount) / (1 + ratio)`.
+
+Each delta is P minus that action's adjusted price. The final reference price is
+`P - sum(all deltas)`, not a compounded or combined-ratio adjustment. It does
+not replace any OHLC field. Invalid or non-finite adjustments follow the normal
+history error policy.
 
 The calendar window is evaluated on every call, but newly completed sessions
 can be absent until the seven-day cache expires. The private adapter is queried

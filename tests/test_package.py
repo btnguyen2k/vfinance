@@ -213,6 +213,8 @@ def test_stock_quote_captures_values_with_an_optional_final_close(
         "low": 118_000.0,
         "volume": 123_456,
         "close": close,
+        "corp_actions": (),
+        "price_adjustment": None,
     }
 
 
@@ -388,6 +390,9 @@ def test_symbol_info_rejects_invalid_fields(field: str, value: object, error_typ
         ("volume", True, "int_type"),
         ("high", float("inf"), "finite_number"),
         ("close", float("nan"), "finite_number"),
+        ("corp_actions", [], "tuple_type"),
+        ("price_adjustment", "11000", "float_type"),
+        ("price_adjustment", float("inf"), "finite_number"),
     ],
 )
 def test_stock_quote_rejects_invalid_fields(field: str, value: object, error_type: str) -> None:
@@ -480,6 +485,33 @@ def test_corp_action_serializes_dates_and_validates_normal_json(
     payload["unexpected"] = "ignored"
     assert CorpAction.model_validate_json(json.dumps(payload)) == action
     assert not {"ex_rights_date_str", "record_date_str", "action_date_str"} & action.model_dump(round_trip=True).keys()
+
+
+def test_stock_quote_preserves_nested_corporate_actions_in_normal_json(corp_action_data: dict[str, object]) -> None:
+    dividend = CorpAction.model_validate(corp_action_data)
+    bonus = dividend.model_copy(update={"action_type": "BONUS_SHARES", "amount": None, "ratio": 0.2})
+    quote = StockQuote(
+        timestamp=dividend.ex_rights_date,
+        exchange="HOSE",
+        symbol="FPT",
+        market_price=120_000.0,
+        open=119_000.0,
+        high=122_000.0,
+        low=118_000.0,
+        volume=123_456,
+        close=120_000.0,
+        corp_actions=(dividend, bonus),
+        price_adjustment=99_000.0,
+    )
+
+    encoded = quote.model_dump_json()
+    payload = json.loads(encoded)
+    restored = StockQuote.model_validate_json(encoded)
+
+    assert payload["corp_actions"] == [json.loads(dividend.model_dump_json()), json.loads(bonus.model_dump_json())]
+    assert restored == quote
+    assert restored.corp_actions == (dividend, bonus)
+    assert restored.price_adjustment == 99_000.0
 
 
 @pytest.mark.parametrize(

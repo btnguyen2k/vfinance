@@ -114,6 +114,11 @@ of trading sessions. The default window is 30 days, ending before today's
 midnight in Asia/Ho_Chi_Minh; requests are limited to the last five years. A
 successful lookup with no quotes in the selected period returns `[]`.
 
+Daily quotes include financial actions effective on their ex-rights date in
+`corp_actions`, together with a `price_adjustment` reference price. Distinct
+actions are retained in an immutable tuple. The reference price is `None`
+when the previous close is unavailable; quoted OHLC prices remain unchanged.
+
 ### Find an index's members
 
 Use `indices.get_index_members` to retrieve symbols in `VN30`, `VN100`, `HNX30`,
