@@ -2,7 +2,8 @@
 
 Research dates: **2026-11-30** for the initial corporate-action investigation and
 **2026-12-02** for the extended VNDIRECT/DNSE investigation, live probes, and
-new-listing/IPO follow-up.
+new-listing/IPO follow-up; **2026-12-03** for index quotes/history and
+sector-series feasibility.
 
 This document records provider capabilities, observed behavior, limitations, and
 integration proposals. It is not a list of implemented or unimplemented public
@@ -11,9 +12,11 @@ vfinance functions.
 VNDIRECT offers useful anonymous corporate-event, financial, price-history, and
 trading-flow endpoints. DNSE's anonymous website APIs provide per-symbol
 corporate-action history and a market-wide current/upcoming feed. Its website
-GraphQL supports batched snapshots and depth, but requires session-aware handling
-and field-specific units. DNSE OpenAPI is a separate, documented service whose
-production responses were not verified here.
+GraphQL supports batched stock snapshots, depth, and index snapshots, but requires
+session-aware handling and field-specific units. Its index chart route supplies
+minute and daily bars; no native price series was verified for sector slugs such
+as `ngan-hang`. DNSE OpenAPI is a separate, documented service whose production
+responses were not verified here.
 
 DNSE and VNDIRECT also expose listing-date metadata. HNX's public auction
 calendar distinguishes SOE IPO auctions from divestments and other public
@@ -493,13 +496,16 @@ below use `https://api.dnse.com.vn`.
 
 | Route or operation                                                    | Observed result                                                                                                                                                                                                  | Cases                      |
 |-----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------|
-| `POST https://api.dnse.com.vn/price-api/query`                        | Both operations below returned four symbols in one HTTP response. Snapshots were checked before open and again at 09:02/09:04 local time.                                                                        | D01, D13-D14, D17          |
+| `POST https://api.dnse.com.vn/price-api/query`                        | The two stock operations below returned four symbols in one HTTP response. Stock snapshots were checked before open and again at 09:02/09:04 local time.                                                         | D01, D13-D14, D17          |
 | `GetKrxStockInfoBySymbols`                                            | `data.GetKrxStockInfoBySymbols.si` contains price bands, reference/matched prices, OHLC, cumulative matched volume/value, foreign quantities, timestamps, and market/session identifiers. Tested with `board:2`. | D01-D03, D13-D14, D17      |
 | `GetTopPriceOfSymbols`                                                | `data.GetTopPriceOfSymbols.data.tp` contains the first three bid/offer prices and quantities and a separate timestamp.                                                                                           | D01-D03, D13-D14, D17      |
 | `GET /market-api/tickers?symbol=BID,FPT,SHS,QNS`                      | Four profiles. Compared with snapshots, `marketId` 6/7/8 matched HOSE/HNX/UPCOM for these instruments. The profile envelope uses `data`, `from`, `size`, `to`, and `total`.                                      | D04                        |
 | `GET /chart-api/v2/ohlcs/stock`                                       | Daily OHLCV arrays for each symbol; five completed bars per eight-calendar-day request. A separate FPT pre-dividend bar exposed adjusted pricing. Current-day-only daily requests later returned empty arrays.   | D05-D08, D12, D15-D16      |
 | `GET https://api-bo.dnse.com.vn/senses-api/corporate-actions`         | Market-wide current/upcoming actions. `page` and `page_size` worked; tested company/type filters were ignored. Pagination overlap and inconsistent totals were observed.                                         | Corporate-action follow-up |
 | `GET https://api-bo.dnse.com.vn/senses-api/corporate-actions/history` | Anonymous per-symbol history with `symbol`, `page`, and `page_size`. FPT reported 72 events and inspected dates back to 2007; VNM reported 77 events. An unknown symbol returned an empty list.                  | Corporate-action follow-up |
+| `GetLatestKrxMarketIndexByIndexName`                                  | Anonymous VN30 snapshot with index value, previous close, reported high/low, cumulative volume, and timestamp.                                                                                                   | Index/sector follow-up     |
+| `GET /chart-api/v2/ohlcs/index`                                       | VN30 minute and daily OHLCV; a five-year request returned 1,242 daily bars. VNINDEX daily bars also worked. Current-day-only daily requests returned empty arrays.                                               | Index/sector follow-up     |
+| `GET /market-api/gics/sectors/ngan-hang`                              | Sector name, ID, and 28 member symbols only; no aggregate price or OHLC fields.                                                                                                                                  | Index/sector follow-up     |
 
 #### Corporate-action follow-up: upcoming feed and per-symbol history
 
@@ -661,6 +667,92 @@ returned HTTP 200 with empty OHLCV arrays despite nonzero GraphQL trading.
 Do not assume `resolution=1D` supplies a running intraday candle. This does not
 establish the behavior of minute resolutions.
 
+#### Index and sector quotes/history follow-up (2026-12-03)
+
+Anonymous requests verified index snapshots and candles at `api.dnse.com.vn`.
+These are website APIs, not the separate OpenAPI REST routes documented below.
+
+| Requirement | Finding |
+|-------------|---------|
+| Index quote, such as VN30 | Supported: a latest-index GraphQL snapshot and one-minute OHLCV candles were verified. |
+| Index quote history | Supported: daily OHLCV candles with Unix-second date-range parameters were verified. |
+| Sector quote, such as `ngan-hang` | No native matching price series verified. The sector endpoint and website page expose a constituent stock list/board. |
+| Sector quote history | No native matching history series verified. A separately verified provider index or an explicitly defined synthetic basket is needed. |
+
+**Latest index snapshot.** POST the following document as the JSON `query` value
+to `https://api.dnse.com.vn/price-api/query`, with
+`Content-Type: application/json`:
+
+```graphql
+{
+  GetLatestKrxMarketIndexByIndexName(indexName: "VN30") {
+    indexName
+    valueIndexes
+    priorValueIndexes
+    highestValueIndexes
+    lowestValueIndexes
+    totalVolumeTraded
+    transactTime
+  }
+}
+```
+
+The observed VN30 snapshot contained `valueIndexes=1752.87`,
+`priorValueIndexes=1772.48`, and
+`transactTime="2026-12-03T04:59:30.023Z"`. The previous value agreed with the
+December 2 daily close. The inspected snapshot schema had no opening-price
+field; minute candles can supply a running OHLC summary when that shape is
+required. Snapshot and candle responses must not be assumed to share one
+as-of instant.
+
+**Index candles.** The route is:
+
+```text
+GET https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=VN30&resolution=1D&from=<unix_seconds>&to=<unix_seconds>
+```
+
+Verified parameters are `symbol`, `resolution`, `from`, and `to`. Both `1`
+(one minute) and `1D` (daily) returned aligned `t`, `o`, `h`, `l`, `c`, and `v`
+arrays, plus `nextTime`.
+
+The [five-year VN30 request][dnse-vn30-history] used `from=1638464400` and
+`to=1796230800`, corresponding to 2021-12-03 and 2026-12-03 at UTC+7 midnight.
+It returned **1,242 daily bars**, from **2021-12-03 through 2026-12-02**; the last
+close was **1772.48**. This verifies the sampled range, not a server range limit
+or gap-free coverage guarantee. A recent `VNINDEX` daily request also succeeded.
+In contrast, the stock candle route rejected `VN30` and `VNINDEX` with HTTP 400
+and `invalid symbol`; index support is not a stock-route alias.
+
+The [current-day minute request][dnse-vn30-minute] returned **135 bars**, ending
+at **2026-12-03T11:29:00+07:00**. A current-day-only `1D` request returned empty
+arrays despite available minute data. Use snapshots or minute candles for a
+running quote rather than assuming a current daily candle exists.
+
+Index prices are **points**, not thousands of VND. Do not apply the stock
+adapter's x 1,000 price conversion. The stock GraphQL volume/value conversions
+above were not independently established for index snapshots and must not be
+reused without validation.
+
+**Sector-series boundary.** The [banking-sector endpoint][dnse-banking-sector]
+returned only `name`, `sectorId="12"`, and **28 member symbols**. The inspected
+[sector-page JavaScript][dnse-sector-page-client] fetches those symbols and
+passes them to a constituent stock board; it does not establish a sector index
+price or history series.
+
+For the same recent daily window, `/chart-api/v2/ohlcs/index` with
+`symbol=ngan-hang` returned HTTP 400 and `invalid symbol`. The tested
+`/chart-api/v2/ohlcs/sector` and `/chart-api/v2/ohlcs/industry` variants returned
+HTTP 500 with an upstream `code=404, message=Not Found` message. These are bounded
+negative findings, not proof that no other route or provider exposes a matching
+sector index.
+
+**Integration recommendation.** DNSE is suitable for index quote/history
+adapters, with index-specific price units and supported-symbol handling. Sector
+quotes/history require a verified mapping to a provider-defined index or a
+synthetic-index methodology covering weights, base level, historical membership,
+rebalancing, and corporate-action treatment. Sector membership alone is not a
+price series, and today's constituents do not establish a historical basket.
+
 ### Cross-source price, adjustment, and volume checks
 
 Completed session **2026-12-01**:
@@ -781,6 +873,8 @@ resolve provider usage rights.
 - [ ] For GraphQL quotes, define no-trade/auction/off-hours behavior and last-price fallback explicitly; do not treat book updates as executed trades.
 - [ ] Independently verify per-trade and depth quantity units, remaining instrument/board coverage, and session/sentinel-price enumerations. Do not generalize the verified cumulative/foreign conversions without fixtures.
 - [ ] Investigate volume-definition differences for SHS/QNS and behavior of current-day daily versus minute bars.
+- [ ] Add index quote/history adapters using the verified website APIs; validate supported index aliases, point-based prices, snapshot/candle alignment, volume/value units, and off-hours behavior independently of stock adapters.
+- [ ] Before adding sector quotes/history, verify a matching provider series or define synthetic-index weights, base level, historical membership/rebalancing, and corporate-action treatment.
 - [ ] Resolve financial item/model definitions, item-specific units, restatements, and publication-time availability before adding fundamental-data models.
 - [ ] Keep VNDIRECT classification codes/version separate from DNSE GICS until an authoritative mapping is available.
 - [ ] Treat ownership records and news as dated, licensed data; settle privacy, attribution, and content-reuse requirements before exposing them.
@@ -793,6 +887,10 @@ resolve provider usage rights.
 [dnse-website-corporate-actions]: https://api-bo.dnse.com.vn/senses-api/corporate-actions?page=1&page_size=1000
 [dnse-website-corporate-history]: https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page=1&page_size=20
 [dnse-website-client]: https://banggia.dnse.com.vn/_app/immutable/chunks/1e3_Dz6e.js
+[dnse-vn30-history]: https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=VN30&resolution=1D&from=1638464400&to=1796230800
+[dnse-vn30-minute]: https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=VN30&resolution=1&from=1796230800&to=1796273782
+[dnse-banking-sector]: https://api.dnse.com.vn/market-api/gics/sectors/ngan-hang
+[dnse-sector-page-client]: https://banggia.dnse.com.vn/_app/immutable/nodes/8.CVZevzDS.js
 [dnse-new-listed]: https://api.dnse.com.vn/market-api/tickers/new-listed?listedDate=2026-11-01&groupType=STOCK
 [vndirect-new-listed]: https://api-finfo.vndirect.com.vn/v4/stocks?q=type:STOCK~listedDate:gte:2026-01-01&sort=listedDate:desc&size=5
 [hnx-auction-calendar]: https://hnx.vn/vi-vn/dau-gia/lich-dau-gia.html

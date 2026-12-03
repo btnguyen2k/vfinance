@@ -141,8 +141,9 @@ overview is empty and the website remains `None`.
 ISO 8601 `timestamp_str`, exchange, symbol, float-valued `market_price`, `open`,
 `high`, and `low` prices, integer `volume`, and optional `close` and
 `price_adjustment` floats. Its `corp_actions` tuple stores associated immutable
-`CorpAction` objects and defaults to empty. Prices use VND per traded unit;
-volume counts traded units. All input fields except `close`, `corp_actions`,
+`CorpAction` objects and defaults to empty. Stock prices use VND per traded unit,
+and stock volume counts traded units. Index quotes use points and the reported
+index volume. All input fields except `close`, `corp_actions`,
 and `price_adjustment` are required. Both optional prices default to `None`.
 `timestamp_str` is derived automatically from `timestamp`,
 using the fixed `YYYY-MM-DDTHH:MM:SS` layout and the original UTC offset, if present.
@@ -303,6 +304,15 @@ Other HTTP failures, malformed quote data, transport errors, and cancellation
 propagate. An empty response whose `nextTime` does not move backward is rejected
 instead of looping indefinitely. Tests use a controlled market clock and
 synthetic responses.
+
+`vfinance._dnse.get_index_quote(index)` uses the same candle validation,
+aggregation, and 14-day lookback through `/chart-api/v2/ohlcs/index`. It accepts
+`VN30`, `VN100`, `VNINDEX`, `HNX`, `HNX30`, and `UPCOM`, ignoring case and
+surrounding whitespace. Unsupported or non-string input returns `None` without
+HTTP requests. It returns `StockQuote` with prices in index points, without the
+stock price multiplier or a company-profile lookup. The exchange is `HOSE` for
+the VN indices, `HNX` for HNX/HNX30, and `UPCOM` for UPCOM. Corporate actions and
+price adjustments retain their empty/`None` defaults.
 
 ## Stock history
 
