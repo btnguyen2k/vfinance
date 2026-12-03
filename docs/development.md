@@ -20,14 +20,16 @@ vfinance
 |       |-- _cache.py       # Private LRU domains and per-entry TTL
 |       |-- _dnse.py        # Private DNSE/Entrade data adapter
 |       |-- _utils.py       # Private async HTTP utilities
+|       |-- events.py       # Public corporate-action lookups and filtering
 |       |-- indices.py      # Public index and exchange membership
 |       |-- models.py       # Shared business data models
 |       |-- stocks.py       # Public symbol information, quote, and history APIs
-|       |-- utils.py        # Public ticker normalization
+|       |-- utils.py        # Ticker normalization and corporate-action categories
 |       `-- py.typed        # PEP 561 typing marker
 |-- tests
 |   |-- test_cache.py       # Domain lifecycle, LRU behavior, and TTL
 |   |-- test_dnse.py        # Symbol JSON parsing and fetching
+|   |-- test_events.py      # Corporate-action filtering, caching, and errors
 |   |-- test_indices.py     # Public membership delegation, caching, and errors
 |   |-- test_package.py     # Installation and package-data smoke tests
 |   |-- test_stocks.py      # Public stock API delegation, caching, and errors
@@ -415,6 +417,38 @@ keyed by the resolved slug so name and slug variants share membership. Every cal
 returns a fresh list; empty results and failures are not cached. Wrapper logging,
 ignored keywords, presence-based `raise_on_error`, and cancellation follow
 the public index-membership API.
+
+## Corporate actions
+
+`vfinance.events.get_upcoming_corp_actions(**kwargs)` retrieves one market-wide
+dataset through `vfinance._dnse.get_upcoming_corp_actions`. Successful results,
+including empty lists, are cached in `CORP-ACTIONS` under `UPCOMING` for
+86400 seconds (24 hours). Reads do not renew expiry. The cached list is copied
+from the adapter result, and every public return is a fresh list of immutable
+`models.CorpAction` objects.
+
+`filter_symbol` is normalized with `utils.normalize_ticker` and compared by
+bare CODE. `filter_action_type` matches canonical action codes without case
+sensitivity or surrounding whitespace; unsupported codes match nothing. Both
+filters must match when combined. Validate supplied filters as strings before
+lookup, and filter after retrieving the shared dataset rather than caching a
+filtered subset. The shared label-to-code catalog lives in
+`utils.CORP_ACTION_TYPES`; the DNSE adapter uses it with an `OTHER` fallback.
+
+The private adapter fetches 100-row pages from the anonymous corporate-action
+feed until an empty page, preserving first-seen order and deduplicating by event
+ID rather than trusting totals. Repeated pages without progress raise an error.
+Listing exchanges come from the bulk symbol-profile lookup. Its private
+`delay_seconds_between_batch` option controls randomized pauses between pages
+and profile batches; the public wrapper does not expose transport options.
+Missing scheduled action dates become `None`, and empty announcement URLs
+remain empty strings. Cash dividends are VND per share, and share ratios divide
+new or offered shares by existing shares; issuance prices are not cash dividends.
+
+Failures are not cached. They are logged through `vfinance.events`, including
+filter context, exception type/message, and the original traceback, and return
+`[]` unless the presence-based `raise_on_error` keyword is supplied.
+Other keywords are ignored, and cancellation propagates without failure logging.
 
 ## Internal cache
 

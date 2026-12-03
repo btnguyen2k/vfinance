@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import random
+import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
@@ -23,14 +24,19 @@ __all__ = [
     "get_history",
     "get_index_members",
     "get_sector_members",
+    "get_upcoming_corp_actions",
 ]
+
+_logger = logging.getLogger(__name__)
 
 # Map industry-group names to their DNSE sector slugs.
 DNSE_GICS_SECTORS: dict[str, str] = {}
-_logger = logging.getLogger(__name__)
+
 _BASE_URL = "https://api.dnse.com.vn/"
+_CORP_ACTIONS_URL = "https://api-bo.dnse.com.vn/senses-api/corporate-actions"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _SECONDS_PER_DAY = 24 * 60 * 60
+_CORP_ACTION_NUMBER = r"\d+(?:\.\d{3})*(?:,\d+)?"
 
 
 async def get_info(ticker: str) -> models.SymbolInfo | None:
@@ -130,9 +136,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
     """
     if not isinstance(tickers, list):
         raise TypeError("tickers must be a list")
-    delay = kwargs.get("delay_seconds_between_batch", 0.5)
-    if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 < delay < math.inf:
-        delay = 0.5
+    delay = _get_batch_delay(kwargs.get("delay_seconds_between_batch"))
     symbols = []
     for ticker in tickers:
         try:
@@ -189,6 +193,12 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
         if start + 20 < len(symbols):
             await asyncio.sleep(random.uniform(0.25, delay))
     return profiles
+
+
+def _get_batch_delay(value: object) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
+        return 0.5
+    return value
 
 
 def _parse_symbol_info(entry: dict[str, object], symbol: str) -> models.SymbolInfo:
@@ -539,3 +549,138 @@ async def get_sector_members(sector_slug: str) -> list[str]:
     if not isinstance(symbols, list) or any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
         return []
     return symbols
+
+
+async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]:
+    """Retrieve current and upcoming VN corporate actions from DNSE/Entrade API.
+
+    Args:
+        **kwargs (object): Optional lookup preferences. Other keywords are
+            ignored. Supported option:
+            delay_seconds_between_batch (int | float): Pause endpoint in
+                seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
+                or non-positive values use 0.5. Before another action page or
+                listing-profile batch, pause for a uniformly random duration
+                between 0.25 seconds and this value. Positive values below 0.25
+                are used unchanged.
+
+    Returns:
+        list[vfinance.models.CorpAction]: Actions in first-seen response order,
+            deduplicated by event ID, with normalized symbols and listing
+            exchanges. Cash amounts are VND per share; ratios are new or
+            offered shares per existing share. Missing action dates are None.
+            An empty feed returns an empty list.
+
+    Raises:
+        RuntimeError: An HTTP request fails, pagination makes no progress, or
+            a listing profile needed to resolve an exchange is unavailable.
+        json.JSONDecodeError: A response is not valid JSON.
+        ValueError: A response, required field, date, cash amount, or share
+            ratio is invalid, or the HTTP content encoding is unsupported.
+        pydantic.ValidationError: A returned model's fields are invalid.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting the lookup is canceled.
+    """
+    delay = _get_batch_delay(kwargs.get("delay_seconds_between_batch"))
+    entries: list[tuple[str, dict[str, object]]] = []
+    seen_ids: set[int] = set()
+    page = 1
+    while True:
+        response = await _utils.fetch_url_async(f"{_CORP_ACTIONS_URL}?page={page}&page_size=100")
+        if not response.is_successful():
+            raise RuntimeError(f"DNSE corporate-action lookup returned HTTP {response.status}")
+        payload = json.loads(response.content)
+        if not isinstance(payload, dict) or not isinstance(payload.get("corporateActions"), list):
+            raise ValueError("DNSE corporate-action response must contain a corporateActions list")
+        if not payload["corporateActions"]:
+            break
+        previous_count = len(seen_ids)
+        for entry in payload["corporateActions"]:
+            if not isinstance(entry, dict):
+                raise ValueError("DNSE corporate-action entries must be objects")
+            event_id = entry.get("eventId")
+            if isinstance(event_id, bool) or not isinstance(event_id, int):
+                raise ValueError("DNSE corporate-action eventId must be an integer")
+            if event_id in seen_ids:
+                continue
+            symbol = entry.get("symbol")
+            if not isinstance(symbol, str):
+                raise ValueError("DNSE corporate-action symbol must be text")
+            entries.append((utils.normalize_ticker(symbol), entry))
+            seen_ids.add(event_id)
+        if len(seen_ids) == previous_count:
+            raise RuntimeError("DNSE corporate-action pagination returned no new event IDs")
+        page += 1
+        await asyncio.sleep(random.uniform(0.25, delay))
+
+    if not entries:
+        return []
+    symbols = list(dict.fromkeys(symbol for symbol, _ in entries))
+    profiles = await get_info_multi(symbols, delay_seconds_between_batch=delay)
+    missing = [symbol for symbol in symbols if symbol not in profiles]
+    if missing:
+        raise RuntimeError(f"DNSE corporate-action listing profiles unavailable for {', '.join(missing)}")
+    return [_parse_corp_action(entry, profiles[symbol]) for symbol, entry in entries]
+
+
+def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> models.CorpAction:
+    text: dict[str, str] = {}
+    for field in ("name", "title", "url", "exRightsDate", "recordDate"):
+        value = entry.get(field)
+        if not isinstance(value, str):
+            raise ValueError(f"DNSE corporate-action {field} must be text")
+        if field != "url" and not value.strip():
+            raise ValueError(f"DNSE corporate-action {field} must not be empty")
+        text[field] = value
+    raw_action_date = entry.get("actionDate")
+    if raw_action_date is not None and not isinstance(raw_action_date, str):
+        raise ValueError("DNSE corporate-action actionDate must be text or null")
+    action_date = datetime.fromisoformat(raw_action_date) if raw_action_date else None
+    action_type = utils.CORP_ACTION_TYPES.get(text["name"].strip(), "OTHER")
+    amount = None
+    ratio = None
+    if action_type == "DIVIDEND":
+        match = re.search(
+            rf"(?<![\d.,+-])({_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
+            text["title"],
+            re.IGNORECASE,
+        )
+        if match is None:
+            raise ValueError(f"DNSE corporate-action title for {profile.symbol} is missing a dividend amount")
+        amount = _parse_corp_action_number(match[1])
+    elif action_type in {"BONUS_SHARES", "STOCK_DIVIDEND", "ISSUE_SHARES"}:
+        match = re.search(
+            rf"t[ỷỉ]\s*lệ\s*({_CORP_ACTION_NUMBER})\s*:\s*({_CORP_ACTION_NUMBER})(?![\d.,])",
+            text["title"],
+            re.IGNORECASE,
+        )
+        if match is None:
+            raise ValueError(f"DNSE corporate-action title for {profile.symbol} is missing a share ratio")
+        existing, additional = (_parse_corp_action_number(value) for value in match.groups())
+        if existing == 0:
+            raise ValueError("DNSE corporate-action share ratio denominator must be positive")
+        ratio = additional / existing
+    return models.CorpAction(
+        exchange=profile.exchange,
+        symbol=profile.symbol,
+        action_type=action_type,
+        ex_rights_date=datetime.fromisoformat(text["exRightsDate"]),
+        record_date=datetime.fromisoformat(text["recordDate"]),
+        action_date=action_date,
+        url=text["url"],
+        title=text["title"],
+        amount=amount,
+        ratio=ratio,
+    )
+
+
+def _parse_corp_action_number(value: str) -> float:
+    number = float(value.replace(".", "").replace(",", "."))
+    if not math.isfinite(number):
+        raise ValueError("DNSE corporate-action amounts and ratios must be finite")
+    return number

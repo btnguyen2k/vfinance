@@ -1,10 +1,10 @@
-"""Shared instrument profiles and stock quotes for Vietnamese market research."""
+"""Shared business models for Vietnamese market research."""
 
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
-__all__ = ["SymbolInfo", "StockQuote"]
+__all__ = ["SymbolInfo", "StockQuote", "CorpAction"]
 
 
 class SymbolInfo(BaseModel):
@@ -109,26 +109,68 @@ class StockQuote(BaseModel):
 class CorpAction(BaseModel):
     """Immutable corporate action details for a Vietnamese market instrument.
 
-    All input fields are required. Undeclared input fields are ignored.
+    All stored fields are required. The action_date, amount, and ratio fields
+    accept None. Datetimes retain their timezone information. Undeclared input
+    fields, including supplied computed date strings, are ignored.
 
     Attributes:
         exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
             Lookup results use uppercase.
         symbol (str): Bare instrument CODE. Lookup results use uppercase.
-        action_type (str): Type of corporate action, such as DIVIDEND or SPLIT.
-        ex_rights_date (datetime): Date when the corporate action takes effect.
-        ex_rights_date_str (str): Derived ISO 8601 representation of ex_rights_date,
-            resolution to seconds and preserve any timezone offset.
-        record_date (datetime): Date when the corporate action is recorded.
-        record_date_str (str): Derived ISO 8601 representation of record_date,
-            resolution to seconds and preserve any timezone offset.
-        action_date (datetime): Date of the corporate action is executed.
-        action_date_str (str): Derived ISO 8601 representation of action_date,
-            preserving fractional seconds and any timezone offset.
-        url (str): URL to the corporate action announcement or details.
-        title (str): Title of the corporate action announcement or details.
-        amount (float): Amount associated with the corporate action, such as
-            dividend per share or split ratio.
-        ratio (float): Ratio associated with the corporate action, such as
-            split ratio or conversion ratio.
+        action_type (str): Corporate-action category. Lookups use DIVIDEND,
+            BONUS_SHARES, STOCK_DIVIDEND, EGM, AGM, ISSUE_SHARES, or OTHER.
+        ex_rights_date (datetime.datetime): Ex-rights date for the entitlement.
+        ex_rights_date_str (str): Read-only ISO 8601 representation of
+            ex_rights_date to seconds, preserving its UTC offset.
+        record_date (datetime.datetime): Shareholder entitlement record date.
+        record_date_str (str): Read-only ISO 8601 representation of record_date
+            to seconds, preserving its UTC offset.
+        action_date (datetime.datetime | None): Scheduled payment or action
+            date, or None if unavailable. A scheduled date does not establish
+            that the action has been executed.
+        action_date_str (str | None): Read-only ISO 8601 representation of
+            action_date, preserving fractional seconds and its UTC offset;
+            None if action_date is None.
+        url (str): Announcement or event-details URL; empty if unavailable.
+        title (str): Announcement or event title.
+        amount (float | None): Finite cash dividend in VND per share, or None
+            when not applicable.
+        ratio (float | None): Finite number of new or offered shares per
+            existing share, or None when not applicable.
+
+    Raises:
+        pydantic.ValidationError: A stored field is missing, a value has an
+            incorrect type, an amount or ratio is not finite, or an immutable
+            field is changed.
     """
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="ignore", allow_inf_nan=False)
+
+    exchange: str
+    symbol: str
+    action_type: str
+    ex_rights_date: datetime
+    record_date: datetime
+    action_date: datetime | None
+    url: str
+    title: str
+    amount: float | None
+    ratio: float | None
+
+    @computed_field
+    @property
+    def ex_rights_date_str(self) -> str:
+        """Return the ex-rights date to seconds with its existing UTC offset."""
+        return self.ex_rights_date.isoformat(timespec="seconds")
+
+    @computed_field
+    @property
+    def record_date_str(self) -> str:
+        """Return the record date to seconds with its existing UTC offset."""
+        return self.record_date.isoformat(timespec="seconds")
+
+    @computed_field
+    @property
+    def action_date_str(self) -> str | None:
+        """Return the scheduled action date in ISO 8601 format, if available."""
+        return self.action_date.isoformat() if self.action_date is not None else None

@@ -1,8 +1,23 @@
-"""Public ticker utilities."""
+"""Public ticker and corporate-action utilities.
+
+Attributes:
+    CORP_ACTION_TYPES (dict[str, str]): Vietnamese corporate-action labels
+        mapped to canonical DIVIDEND, BONUS_SHARES, STOCK_DIVIDEND, EGM, AGM,
+        and ISSUE_SHARES codes. Unclassified actions use OTHER.
+"""
 
 import re
 
-__all__ = ["normalize_ticker"]
+__all__ = ["CORP_ACTION_TYPES", "normalize_ticker"]
+
+CORP_ACTION_TYPES: dict[str, str] = {
+    "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t": "DIVIDEND",
+    "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu": "BONUS_SHARES",
+    "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu": "STOCK_DIVIDEND",
+    "H\u1ecdp \u0110HC\u0110 b\u1ea5t th\u01b0\u1eddng": "EGM",
+    "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean": "AGM",
+    "Ph\u00e1t h\u00e0nh th\u00eam": "ISSUE_SHARES",
+}
 
 
 def normalize_ticker(ticker: str) -> str:

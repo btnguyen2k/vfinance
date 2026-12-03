@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 import vfinance
 from vfinance import _dnse
-from vfinance.models import StockQuote, SymbolInfo
+from vfinance.models import CorpAction, StockQuote, SymbolInfo
 
 
 def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> None:
@@ -25,12 +25,14 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "from importlib.resources import files; "
             "import vfinance._cache as cache; "
             "import vfinance._dnse as dnse; "
+            "import vfinance.events as events; "
             "import vfinance.indices as indices; "
             "import vfinance.models as models; "
             "import vfinance.stocks as stocks; "
-            "from vfinance._dnse import get_quote, get_sector_members; "
+            "from vfinance._dnse import get_quote, get_sector_members, get_upcoming_corp_actions; "
+            "from vfinance.events import get_upcoming_corp_actions; "
             "from vfinance.indices import get_index_members, get_sector_members; "
-            "from vfinance.models import StockQuote, SymbolInfo; "
+            "from vfinance.models import CorpAction, StockQuote, SymbolInfo; "
             "from vfinance.stocks import get_info, get_info_multi, get_quote, get_history; "
             "from vfinance._utils import fetch_url_async; "
             "from vfinance.utils import normalize_ticker; "
@@ -40,6 +42,8 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "for name in models.__all__); "
             "assert all(getattr(dnse, name).__module__ == 'vfinance._dnse' "
             "for name in dnse.__all__); "
+            "assert all(getattr(events, name).__module__ == 'vfinance.events' "
+            "for name in events.__all__); "
             "assert dnse.DNSE_GICS_SECTORS == json.loads("
             "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
             ".read_text(encoding='utf-8'))['data']; "
@@ -58,6 +62,8 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "assert not hasattr(stocks, 'SymbolInfo'); "
             "assert not hasattr(vfinance, 'SymbolInfo'); "
             "assert not hasattr(stocks, 'StockQuote'); "
+            "assert not hasattr(events, 'CorpAction'); "
+            "assert not hasattr(vfinance, 'CorpAction'); "
             "assert not hasattr(vfinance, 'StockQuote')",
         ],
         cwd=tmp_path,
@@ -426,3 +432,73 @@ def test_models_remain_immutable(model: SymbolInfo | StockQuote) -> None:
 
 def test_typing_marker_is_packaged() -> None:
     assert files(vfinance).joinpath("py.typed").is_file()
+
+
+@pytest.fixture
+def corp_action_data() -> dict[str, object]:
+    return {
+        "exchange": "HOSE",
+        "symbol": "FPT",
+        "action_type": "DIVIDEND",
+        "ex_rights_date": datetime(2026, 12, 2, 0, 0, 0, 123456, tzinfo=timezone(timedelta(hours=7))),
+        "record_date": datetime(2026, 12, 3, tzinfo=timezone(timedelta(hours=7))),
+        "action_date": None,
+        "url": "https://example.test/events/1",
+        "title": "Cash dividend",
+        "amount": 1000.0,
+        "ratio": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("action_date", "expected"),
+    [
+        (None, None),
+        (
+            datetime(2026, 12, 17, 0, 0, 0, 123456, tzinfo=timezone(timedelta(hours=7))),
+            "2026-12-17T00:00:00.123456+07:00",
+        ),
+    ],
+)
+def test_corp_action_serializes_dates_and_validates_normal_json(
+    action_date: datetime | None, expected: str | None, corp_action_data: dict[str, object]
+) -> None:
+    corp_action_data["action_date"] = action_date
+    action = CorpAction.model_validate(corp_action_data)
+    payload = json.loads(action.model_dump_json())
+
+    assert payload["ex_rights_date"] == "2026-12-02T00:00:00.123456+07:00"
+    assert payload["ex_rights_date_str"] == "2026-12-02T00:00:00+07:00"
+    assert payload["record_date_str"] == "2026-12-03T00:00:00+07:00"
+    assert payload["action_date_str"] == expected
+    payload.update(ex_rights_date_str="incorrect", record_date_str="incorrect", action_date_str="incorrect")
+    payload["unexpected"] = "ignored"
+    assert CorpAction.model_validate_json(json.dumps(payload)) == action
+    assert not {"ex_rights_date_str", "record_date_str", "action_date_str"} & action.model_dump(round_trip=True).keys()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_type"),
+    [
+        ("action_date", "2026-12-17T00:00:00+07:00", "datetime_type"),
+        ("amount", "1000", "float_type"),
+        ("amount", float("inf"), "finite_number"),
+        ("ratio", float("nan"), "finite_number"),
+    ],
+)
+def test_corp_action_rejects_invalid_fields(
+    field: str, value: object, error_type: str, corp_action_data: dict[str, object]
+) -> None:
+    corp_action_data[field] = value
+
+    with pytest.raises(ValidationError) as raised:
+        CorpAction.model_validate(corp_action_data)
+    assert raised.value.errors()[0]["loc"] == (field,)
+    assert raised.value.errors()[0]["type"] == error_type
+
+
+def test_corp_action_remains_immutable(corp_action_data: dict[str, object]) -> None:
+    action = CorpAction.model_validate(corp_action_data)
+
+    with pytest.raises(ValidationError, match="frozen_instance"):
+        action.amount = 2000.0

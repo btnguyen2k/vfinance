@@ -13,13 +13,14 @@ Fetch Vietnam stock market data from public sources.
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
 | **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                       |
 | **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                   |
+| **Corporate actions**  | Review announced dividends, share entitlements, issuance, and shareholder meetings.           |
 
 ## Usage
 
-Stock, index, and sector lookups are asynchronous. Public functions accept stock
-ticker inputs in `CODE`, `EXCHANGE:CODE`, or `CODE.VN` format. The `CODE.VN` form
-is supported for compatibility with yfinance. Case and surrounding whitespace
-are ignored.
+Stock, index, sector, and event lookups are asynchronous. Stock ticker inputs,
+including event symbol filters, accept `CODE`, `EXCHANGE:CODE`, or `CODE.VN`.
+The `CODE.VN` form is supported for compatibility with yfinance. Case and
+surrounding whitespace are ignored.
 
 Public functions return ticker symbols in `CODE` or `EXCHANGE:CODE` format.
 
@@ -171,6 +172,44 @@ asyncio.run(main())
 Unsupported sectors, unavailable member lists, and unexpected failures return `[]`.
 Pass `raise_on_error=True` to re-raise unexpected exceptions.
 
+### Review current and upcoming corporate actions
+
+Use `events.get_upcoming_corp_actions` to review announced corporate actions
+across symbols, or combine symbol and action-type filters for a focused view.
+
+```python
+import asyncio
+
+from vfinance import events
+
+
+async def main() -> None:
+    actions = await events.get_upcoming_corp_actions(
+        filter_symbol="FPT.VN",
+        filter_action_type="dividend",
+        raise_on_error=True,
+    )
+    for action in actions:
+        print(action.symbol, action.ex_rights_date_str, action.amount)
+
+
+asyncio.run(main())
+```
+
+Omit either filter to include all symbols or action types. Action-type codes are
+`DIVIDEND`, `BONUS_SHARES`, `STOCK_DIVIDEND`, `EGM`, `AGM`, `ISSUE_SHARES`,
+and `OTHER`; matching ignores case and surrounding whitespace. Unsupported
+types and filters with no matching actions return `[]`.
+
+Results are immutable `models.CorpAction` entries with announcement details,
+entitlement dates, scheduled action dates, and applicable cash amounts in VND
+per share or new/offered shares per existing share. A scheduled action date may
+be `None`, and an unavailable announcement URL is empty. New or revised
+announcements may not appear immediately.
+
+Failures also return `[]` by default. Supply `raise_on_error` to re-raise the
+original exception instead; the keyword's value is ignored.
+
 ### Keep ticker identifiers consistent across datasets
 
 Use `utils.normalize_ticker` to turn supported ticker formats into a consistent
@@ -188,8 +227,8 @@ Each call returns `BID`.
 
 ### Export results as JSON
 
-Profiles and quotes can be exported as JSON, including ISO-formatted timestamps
-for quotes. For example, export BID's latest available quote:
+Profiles, quotes, and corporate actions can be exported as JSON, including
+ISO-formatted dates and timestamps. For example, export BID's latest available quote:
 
 ```python
 import asyncio

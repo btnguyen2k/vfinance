@@ -1,7 +1,8 @@
 # Public market-data API research
 
 Research dates: **2026-11-30** for the initial corporate-action investigation and
-**2026-12-02** for the extended VNDIRECT/DNSE investigation and live probes.
+**2026-12-02** for the extended VNDIRECT/DNSE investigation, live probes, and
+new-listing/IPO follow-up.
 
 This document records provider capabilities, observed behavior, limitations, and
 integration proposals. It is not a list of implemented or unimplemented public
@@ -13,6 +14,10 @@ corporate-action history and a market-wide current/upcoming feed. Its website
 GraphQL supports batched snapshots and depth, but requires session-aware handling
 and field-specific units. DNSE OpenAPI is a separate, documented service whose
 production responses were not verified here.
+
+DNSE and VNDIRECT also expose listing-date metadata. HNX's public auction
+calendar distinguishes SOE IPO auctions from divestments and other public
+offerings; these are different datasets from new listings.
 
 ## Dividend and corporate-action history
 
@@ -186,6 +191,112 @@ implementation details.
 - [ ] Choose an explicit event-cache freshness policy that accounts for announcements, corrections, and cancellations.
 - [ ] Add focused cases for dividends, bonuses, issuance, missing dates, pagination, duplicate identities, same-date payouts, failures, and cancellation.
 - [ ] Document actual coverage and limitations; update the roadmap only after implementation.
+
+## New listings and IPO auctions
+
+These **2026-12-02** follow-up probes are separate from the original 53-case
+VNDIRECT/DNSE batch below. Its request settings and aggregate counts do not
+describe these additional checks.
+
+Use listing metadata to find recently listed securities, and auction calendars
+for offerings. Keep IPOs, first trading/listing, exchange transfers or relistings,
+and additional-share listings separate; none of those labels is interchangeable.
+
+### DNSE new-listing metadata
+
+[DNSE's anonymous listing feed][dnse-new-listed] is also used by its
+[first-party website client][dnse-website-client], whose
+`getListedSymbolsByDate` call supplies `listedDate` and `groupType`:
+
+```text
+GET https://api.dnse.com.vn/market-api/tickers/new-listed?listedDate=2026-11-01&groupType=STOCK
+```
+
+The JSON response has `data`, `size`, and `total`. Records include `symbol`,
+`floor`, `type`, `groupType`, `listedDate`, optional `deListedDate`, company
+names, and classifications.
+
+- `listedDate` behaved as an **inclusive lower bound**, not an exact-date filter.
+  A November 27 request included that day's ETF; November 26 included warrants
+  from November 26 and the November 27 ETF.
+- `groupType=STOCK` is **not company-shares-only**. The November 1 request
+  returned 177 rows: 7 `STOCK`, 1 `ETF`, and 169 `COVERED_WARRANT`, all with
+  `groupType=STOCK`. Filter `type == "STOCK"` locally for company shares; no
+  server-side stock-only filter was verified.
+- A January 1 request returned 661 securities across those types, with observed
+  listing dates January 7 through November 27. A December 2 request was empty.
+- Some records have an earlier delisting date and a later listing date: VNE
+  showed June 26 and July 13, respectively. Do not interpret every result as
+  an IPO or first-ever listing; transfers and relistings can appear.
+
+These checks establish useful recent-listing metadata, not an upcoming-IPO
+announcement calendar.
+
+### VNDIRECT listing-date and listing-event queries
+
+The [stocks endpoint][vndirect-new-listed] supports a stock-type predicate,
+listing-date lower bound, and descending listing-date ordering:
+
+```text
+GET https://api-finfo.vndirect.com.vn/v4/stocks?q=type:STOCK~listedDate:gte:2026-01-01&sort=listedDate:desc&size=5
+```
+
+The response reported 47 matches. The five inspected rows were BMJ and AMY
+(November 20), HIO (November 16), GDA (November 12), and VUG (November 9).
+Useful fields include `code`, `floor`, `listedDate`, `companyName`, and
+`status`. Inspect status separately; a listing-date record is not an offering
+announcement or proof of a first-ever listing.
+
+`/v4/events?q=locale:VN~type:LISTED` also returns additional-share listings,
+not just newly listed companies. Inspected FUEVFVND, FUEVN100, and E1VFVN30
+records each concerned 100,000 additional ETF shares. The tested
+`type:IPO` query returned no records; this does not prove that no IPO data
+exists under another event code or route.
+
+### HNX official auction calendar
+
+The [official HNX calendar][hnx-auction-calendar] exposes an anonymous
+form-POST endpoint. This request returned an HTML table, not JSON:
+
+```http
+POST https://hnx.vn/ModuleAuctions/AuctionsLichDauGia/NextPageLichDauGia
+Content-Type: application/x-www-form-urlencoded
+X-Requested-With: XMLHttpRequest
+
+pFromdate=01/01/2020&pToDate=31/12/2026&pIssuerID=0&pStocktype=10&pAutionTime=1&pOrderBy=AUCTION_DATE&pOrderType=DESC&pNumPage=1&pAction=1&pNumRecord=10
+```
+
+Dates use `dd/MM/yyyy`; `pIssuerID=0` selects all issuers and
+`pStocktype=10` selects shares. Preserve the site's spelling
+**`pAutionTime`** for the auction-category filter:
+
+| Value | Category | Observed 2020-2026 result |
+|-------|----------|---------------------------|
+| `0` | All auction categories. | Site-provided selector value. |
+| `1` | SOE equitization/IPO. | Six rows; newest inspected auction was Picomat on February 22, 2022. |
+| `2` | State-capital/divestment sales. | First page returned ten rows, including December 7 and 18, 2026 auctions. |
+| `3` | SSC-licensed public offerings; not necessarily IPOs. | Four rows; newest inspected auction was September 26, 2025. |
+
+The category filters returned distinct datasets. The table includes issuer,
+security, capital, offering volume, and auction date. The website also references
+`POST /ModuleAuctions/AuctionsLichDauGia/ChiTietTinLichDauGia` with
+`pAucTionID`; that detail route was discovered but **not live-validated**.
+
+This is an HNX auction schedule, not a comprehensive private-company IPO
+pipeline or an all-exchange first-trading calendar. Its sparse IPO-category
+results need coverage and freshness checks before use as a default source.
+
+The form POST succeeded with Windows' normal certificate validation. Python's
+`urllib` failed certificate-chain validation in this environment; verification
+was not disabled. VNDIRECT's
+`/category/thong-tin-dau-gia/feed/` returned Cloudflare HTTP 403, so that RSS
+route was not established as a working fallback.
+
+### Listing/IPO integration TODOs
+
+- [ ] Keep security-type and event-category filters explicit; do not merge warrants, ETFs, additional listings, or divestments into a company-IPO feed.
+- [ ] Validate HNX HTML pagination/detail retrieval, date semantics, and auction coverage before building a normalized IPO/offering interface.
+- [ ] Compare exchange/issuer first-trading announcements with listing metadata when first-ever listing or upcoming-listing coverage is required.
 
 ## VNDIRECT and DNSE: extended investigation
 
@@ -682,6 +793,9 @@ resolve provider usage rights.
 [dnse-website-corporate-actions]: https://api-bo.dnse.com.vn/senses-api/corporate-actions?page=1&page_size=1000
 [dnse-website-corporate-history]: https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page=1&page_size=20
 [dnse-website-client]: https://banggia.dnse.com.vn/_app/immutable/chunks/1e3_Dz6e.js
+[dnse-new-listed]: https://api.dnse.com.vn/market-api/tickers/new-listed?listedDate=2026-11-01&groupType=STOCK
+[vndirect-new-listed]: https://api-finfo.vndirect.com.vn/v4/stocks?q=type:STOCK~listedDate:gte:2026-01-01&sort=listedDate:desc&size=5
+[hnx-auction-calendar]: https://hnx.vn/vi-vn/dau-gia/lich-dau-gia.html
 [dnse-corporate-client]: https://github.com/GoProBros/GreenDragonTrading.NET/blob/bf36731a442a8c6e534ec8af9abd5b35efb2cf7b/GreenDragonTrading.Infrastructure/Services/DnseService.cs
 [dnse-sdk-readme]: https://github.com/dnse-tech/openapi-sdk/blob/8ae244f199ae9c82f342e8d409a8762d73af644a/python/README.md
 [dnse-sdk-common]: https://github.com/dnse-tech/openapi-sdk/blob/8ae244f199ae9c82f342e8d409a8762d73af644a/python/dnse/api/common.py
