@@ -11,6 +11,7 @@ Fetch Vietnam stock market data from public sources.
 | **Symbol information** | Research stocks and ETFs with profiles, exchanges, instrument types, indices, and industries. |
 | **Ticker quotes**      | Fetch a ticker's quote to support market monitoring and pricing views.                        |
 | **Ticker history**     | Fetch historical market data for trend analysis, investment research, and backtesting.        |
+| **Index quotes**       | Monitor supported market benchmarks with index values, OHLC, and volume.                     |
 | **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                       |
 | **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                   |
 | **Corporate actions**  | Review announced dividends, share entitlements, issuance, and shareholder meetings.           |
@@ -118,6 +119,34 @@ Daily quotes include financial actions effective on their ex-rights date in
 `corp_actions`, together with a `price_adjustment` reference price. Distinct
 actions are retained in an immutable tuple. The reference price is `None`
 when the previous close is unavailable; quoted OHLC prices remain unchanged.
+
+### View an index quote
+
+Use `indices.get_index_quote` to monitor `VN30`, `VN100`, `VNINDEX`, `HNX`,
+`HNX30`, or `UPCOM`. Index codes ignore case and surrounding whitespace.
+Values are in **index points**, not VND.
+
+```python
+import asyncio
+
+from vfinance import indices
+
+
+async def main() -> None:
+    quote = await indices.get_index_quote("VN30")
+    if quote is None:
+        print("Index quote is unavailable.")
+    else:
+        print(f"{quote.symbol}: {quote.market_price:,.2f} points")
+        print(f"As of: {quote.timestamp_str}")
+
+
+asyncio.run(main())
+```
+
+Unsupported codes and unavailable quotes return `None`. Input and lookup failures
+also return `None` by default; supplying `raise_on_error`, regardless of its
+value, re-raises those exceptions.
 
 ### Find an index's members
 

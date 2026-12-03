@@ -135,11 +135,12 @@ class CorpAction(BaseModel):
 
 
 class StockQuote(BaseModel):
-    """Immutable stock prices and traded volume for a trading period.
+    """Immutable stock prices or index values and volume for a trading period.
 
     All stored fields except close, corp_actions, and price_adjustment are
-    required. Prices are in Vietnamese dong (VND) per traded unit, and volume
-    counts traded units. Prices must be finite.
+    required. Stock prices are in Vietnamese dong (VND) per traded unit, and
+    volume counts traded units. Index quotes instead use index points and
+    the reported index volume. All price fields must be finite.
     Timestamp timezone information is preserved. Undeclared input fields,
     including supplied timestamp_str values, are ignored.
 
@@ -147,8 +148,8 @@ class StockQuote(BaseModel):
         timestamp (datetime.datetime): Date and time represented by the quote.
         timestamp_str (str): Read-only timestamp formatted as YYYY-MM-DDTHH:MM:SS,
             followed by its unchanged UTC offset, if present.
-        exchange (str): Listing exchange, such as HOSE, HNX, or UPCOM.
-        symbol (str): Traded instrument's bare CODE, such as FPT.
+        exchange (str): Instrument or index exchange, such as HOSE, HNX, or UPCOM.
+        symbol (str): Bare instrument or index CODE, such as FPT or VN30.
             Lookup results use uppercase.
         market_price (float): Latest available market price for the trading period.
         open (float): Opening price for the trading period.
@@ -161,7 +162,7 @@ class StockQuote(BaseModel):
         corp_actions (tuple[vfinance.models.CorpAction, ...]): Associated cash
             dividends, bonus shares, stock dividends, and share issuances whose
             ex-rights date matches the quote's date. Defaults to an empty tuple.
-        price_adjustment (float | None): Reference price in VND after financial
+        price_adjustment (float | None): Reference stock price in VND after financial
             actions. Each action's reduction is calculated independently from
             the preceding available daily quote's close; the sum of those reductions
             is subtracted from that close. Does not replace the quoted OHLC

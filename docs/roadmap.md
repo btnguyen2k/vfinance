@@ -7,13 +7,12 @@ Implementation status is tracked here, separately from the
 
 The package provides packaging and development tooling, private async HTTP
 utilities, and async public APIs for symbol information, stock quotes and daily
-history, index/exchange membership, sector discovery and membership, and
-current/upcoming corporate actions for HOSE, HNX, and UPCOM.
+history, index quotes and index/exchange membership, sector discovery and
+membership, and current/upcoming corporate actions for HOSE, HNX, and UPCOM.
 
-Private adapters also support index quotes and historical corporate actions;
-standalone public APIs for these capabilities are not yet available. Index
-daily-history data has been verified, but its adapter and public API are not yet
-implemented.
+A private adapter also supports historical corporate actions; a standalone
+public API for this capability is not yet available. Index daily-history data
+has been verified, but its adapter and public API are not yet implemented.
 
 ## Available public capabilities
 
@@ -21,6 +20,7 @@ implemented.
 - [x] Fetch a Vietnamese ticker's quote.
 - [x] Fetch a ticker's daily historical market data.
 - [x] Include deduplicated financial corporate actions and price-adjustment references in stock history.
+- [x] Fetch index quotes in index points.
 - [x] Fetch index constituents and exchange-wide symbol lists.
 - [x] List supported sectors and fetch sector members.
 - [x] Fetch current and upcoming corporate actions, including dividends and share entitlements.
@@ -28,7 +28,6 @@ implemented.
 ## Planned public capabilities
 
 - [ ] Expose standalone historical corporate-action lookups.
-- [ ] Expose index quotes using the implemented private adapter.
 - [ ] Fetch index daily history using the verified data source.
 - [ ] Fetch sector quotes and history after verifying a matching provider series or defining a synthetic-index methodology.
 - [ ] Fetch new listings and other market events.

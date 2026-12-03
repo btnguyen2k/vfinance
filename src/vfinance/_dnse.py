@@ -21,6 +21,7 @@ __all__ = [
     "get_info",
     "get_info_multi",
     "get_quote",
+    "get_index_quote",
     "get_history",
     "get_corp_actions_history",
     "get_index_members",
@@ -37,6 +38,14 @@ _BASE_URL = "https://api.dnse.com.vn/"
 _CORP_ACTIONS_URL = "https://api-bo.dnse.com.vn/senses-api/corporate-actions"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _SECONDS_PER_DAY = 24 * 60 * 60
+_INDEX_EXCHANGES = {
+    "VN30": "HOSE",
+    "VN100": "HOSE",
+    "VNINDEX": "HOSE",
+    "HNX": "HNX",
+    "HNX30": "HNX",
+    "UPCOM": "UPCOM",
+}
 _CORP_ACTION_TYPES: dict[str, utils.CorpActionType] = {
     "trả cổ tức bằng tiền mặt": utils.DIVIDEND,
     "thưởng cổ phiếu": utils.BONUS_SHARES,
@@ -280,7 +289,57 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         zlib.error: A compressed response cannot be decoded.
         asyncio.CancelledError: The task awaiting this lookup is canceled.
     """
-    symbol = utils.normalize_ticker(ticker)
+    return await _get_quote_from_candles(utils.normalize_ticker(ticker))
+
+
+async def get_index_quote(index: str) -> models.StockQuote | None:
+    """Retrieve a VN market index quote from DNSE/Entrade API.
+
+    Args:
+        index (str): VN30, VN100, VNINDEX, HNX, HNX30, or UPCOM. Matching is
+            case-insensitive and ignores surrounding whitespace. Other values,
+            including non-string input, return None without fetching data.
+
+    Returns:
+        vfinance.models.StockQuote | None: A quote summarizing the returned
+            one-minute bars, with the normalized index symbol, its HOSE, HNX,
+            or UPCOM exchange, and the latest Asia/Ho_Chi_Minh timestamp.
+            Price fields use index points, not VND; volume is the sum of the
+            reported whole-unit bar volumes. The first open, maximum high,
+            minimum low, and last close describe the returned period. A null
+            last close remains None, with market_price using the last open.
+            Corporate actions and price_adjustment retain their empty/None
+            defaults. Returns None for invalid input, HTTP 404, an error
+            response without required quote fields, or unavailable history
+            within today and the previous 14 calendar days.
+
+    Raises:
+        RuntimeError: The HTTP lookup fails, other than HTTP 404 or an error
+            response without the required quote fields.
+        json.JSONDecodeError: A successful HTTP response is not valid JSON.
+        ValueError: A volume array is missing, quote arrays are inconsistent,
+            a timestamp, price, or volume is invalid, pagination cannot move
+            backward, or the HTTP content encoding is unsupported.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting this lookup is canceled.
+    """
+    if not isinstance(index, str):
+        return None
+    symbol = index.strip().upper()
+    exchange = _INDEX_EXCHANGES.get(symbol)
+    if exchange is None:
+        return None
+    return await _get_quote_from_candles(symbol, index_exchange=exchange)
+
+
+async def _get_quote_from_candles(symbol: str, *, index_exchange: str | None = None) -> models.StockQuote | None:
+    instrument_type = "index" if index_exchange is not None else "stock"
+    multiplier = 1 if index_exchange is not None else 1000
     now = datetime.now(_MARKET_TIMEZONE)
     start = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     end = int(now.timestamp())
@@ -291,7 +350,8 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         if start < earliest_start:
             return None
         response = await _utils.fetch_url_async(
-            f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/stock?symbol={symbol}&resolution=1&from={start}&to={end}"
+            f"{_BASE_URL.rstrip('/')}/chart-api/v2/ohlcs/{instrument_type}"
+            f"?symbol={symbol}&resolution=1&from={start}&to={end}"
         )
         if response.status == 404:
             return None
@@ -337,11 +397,11 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
         quote_time = datetime.fromtimestamp(timestamp, tz=_MARKET_TIMEZONE)
     except (OverflowError, OSError) as error:
         raise ValueError("DNSE quote timestamp is out of range") from error
-    open_price = _get_quote_price(columns[1][0], "o")
-    high_price = max(_get_quote_price(value, "h") for value in columns[2])
-    low_price = min(_get_quote_price(value, "l") for value in columns[3])
-    close = _get_quote_price(columns[4][-1], "c") if columns[4][-1] is not None else None
-    market_price = close if close is not None else _get_quote_price(columns[1][-1], "o")
+    open_price = _get_quote_price(columns[1][0], "o", multiplier=multiplier)
+    high_price = max(_get_quote_price(value, "h", multiplier=multiplier) for value in columns[2])
+    low_price = min(_get_quote_price(value, "l", multiplier=multiplier) for value in columns[3])
+    close = _get_quote_price(columns[4][-1], "c", multiplier=multiplier) if columns[4][-1] is not None else None
+    market_price = close if close is not None else _get_quote_price(columns[1][-1], "o", multiplier=multiplier)
     volume = 0
     for value in columns[5]:
         bar_volume = _get_quote_number(value, "v")
@@ -349,12 +409,15 @@ async def get_quote(ticker: str) -> models.StockQuote | None:
             raise ValueError("DNSE quote volume must use whole traded units")
         volume += int(bar_volume)
 
-    info = await get_info(symbol)
-    if info is None:
-        return None
+    exchange = index_exchange
+    if exchange is None:
+        info = await get_info(symbol)
+        if info is None:
+            return None
+        exchange = info.exchange
     return models.StockQuote(
         timestamp=quote_time,
-        exchange=info.exchange,
+        exchange=exchange,
         symbol=symbol,
         market_price=market_price,
         open=open_price,
@@ -377,8 +440,8 @@ def _get_quote_number(value: object, field: str) -> int | float:
     return value
 
 
-def _get_quote_price(value: object, field: str) -> float:
-    price = float(_get_quote_number(value, field)) * 1000
+def _get_quote_price(value: object, field: str, *, multiplier: int = 1000) -> float:
+    price = float(_get_quote_number(value, field)) * multiplier
     if not math.isfinite(price):
         raise ValueError(f"DNSE quote price {field!r} is out of range")
     return price

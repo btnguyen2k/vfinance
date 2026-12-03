@@ -1005,6 +1005,165 @@ def test_get_quote_propagates_listing_lookup_failures(quote_transport: AsyncMock
     quote_transport.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("index", "symbol", "exchange"),
+    [
+        (" vn30 ", "VN30", "HOSE"),
+        ("vN100", "VN100", "HOSE"),
+        (" vnindex\n", "VNINDEX", "HOSE"),
+        ("hnx", "HNX", "HNX"),
+        (" HnX30 ", "HNX30", "HNX"),
+        (" upcom ", "UPCOM", "UPCOM"),
+    ],
+)
+def test_get_index_quote_aggregates_points_without_a_listing_lookup(
+    index: str,
+    symbol: str,
+    exchange: str,
+    quote_now: datetime,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    end = int(quote_now.timestamp())
+    start = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    quote_payload.update(
+        {
+            "t": [end - 180, end - 120, end - 60],
+            "o": [1750.0, 1755.5, 1753.0],
+            "h": [1753.0, 1760.75, 1757.0],
+            "l": [1749.0, 1745.25, 1752.5],
+            "c": [1752.0, 1753.0, 1756.25],
+            "v": [100, 200.0, 300],
+        }
+    )
+    quote_transport.return_value = HttpResponse(status=200, content=json.dumps(quote_payload))
+
+    result = asyncio.run(_dnse.get_index_quote(index))
+
+    assert result == StockQuote(
+        timestamp=datetime.fromtimestamp(end - 60, tz=_dnse._MARKET_TIMEZONE),
+        exchange=exchange,
+        symbol=symbol,
+        market_price=1756.25,
+        open=1750.0,
+        high=1760.75,
+        low=1745.25,
+        close=1756.25,
+        volume=600,
+    )
+    quote_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol={symbol}&resolution=1&from={start}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", [None, True, 123, ["VN30"], {}, "", "HOSE", "HNXINDEX", "VN30.VN", "HOSE:VN30"])
+def test_get_index_quote_returns_none_for_invalid_input_without_fetching(
+    index: object, quote_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_index_quote(index)) is None  # type: ignore[arg-type]
+    quote_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("days_back", [3, 14, 15])
+def test_get_index_quote_searches_back_with_point_prices_and_bounded_ranges(
+    days_back: int,
+    quote_now: datetime,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    today = quote_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    history_start = today - timedelta(days=days_back)
+    history_end = history_start + timedelta(hours=15)
+    quote_transport.side_effect = [
+        HttpResponse(
+            status=200,
+            content=json.dumps(
+                {
+                    **{field: [] for field in ("t", "o", "h", "l", "c", "v")},
+                    "nextTime": int(history_end.timestamp()),
+                }
+            ),
+        ),
+        HttpResponse(
+            status=200,
+            content=json.dumps(
+                {**quote_payload, "t": [int(history_end.timestamp()) - 120, int(history_end.timestamp()) - 60]}
+            ),
+        ),
+    ]
+
+    result = asyncio.run(_dnse.get_index_quote("HNX30"))
+
+    prefix = "https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=HNX30&resolution=1"
+    assert quote_transport.await_args_list[0] == call(
+        f"{prefix}&from={int(today.timestamp())}&to={int(quote_now.timestamp())}"
+    )
+    if days_back <= 14:
+        assert result is not None
+        assert result.timestamp == history_end - timedelta(minutes=1)
+        assert result.exchange == "HNX"
+        assert result.close == result.market_price == 44.7
+        assert quote_transport.await_args_list[1] == call(
+            f"{prefix}&from={int(history_start.timestamp())}&to={int(history_end.timestamp())}"
+        )
+        assert quote_transport.await_count == 2
+    else:
+        assert result is None
+        quote_transport.assert_awaited_once()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("close", [None, 0.0])
+def test_get_index_quote_preserves_null_and_zero_close_without_price_conversion(
+    close: float | None,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    quote_payload["c"] = [44.3, close]
+    quote_transport.return_value = HttpResponse(status=200, content=json.dumps(quote_payload))
+
+    result = asyncio.run(_dnse.get_index_quote("UPCOM"))
+
+    assert result is not None
+    assert result.close == close
+    assert result.market_price == (44.6 if close is None else 0.0)
+    assert result.open == 44.0
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("field", "values"), [("h", [44.4, float("inf")]), ("v", [123, 1.5])])
+def test_get_index_quote_rejects_nonfinite_points_and_fractional_volume(
+    field: str,
+    values: list[float],
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    quote_payload[field] = values
+    quote_transport.return_value = HttpResponse(status=200, content=json.dumps(quote_payload))
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_index_quote("VN30"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [URLError("Connection failed"), asyncio.CancelledError()])
+def test_get_index_quote_propagates_transport_errors_and_cancellation(
+    error: BaseException, quote_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    quote_transport.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_index_quote("VN30"))
+    assert raised.value is error
+    quote_profile.assert_not_awaited()
+
+
 @pytest.fixture
 def history_payload(quote_now: datetime) -> dict[str, object]:
     end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())

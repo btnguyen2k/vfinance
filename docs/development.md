@@ -407,6 +407,22 @@ fields, all-null arrays, or an unavailable listing profile return `None`.
 Other HTTP failures, malformed JSON or daily bars, transport errors, and
 cancellation propagate as in the private quote adapter.
 
+## Index quotes
+
+`vfinance.indices.get_index_quote(index)` delegates to
+`vfinance._dnse.get_index_quote` for `VN30`, `VN100`, `VNINDEX`, `HNX`, `HNX30`,
+and `UPCOM`. Successful immutable quotes are cached in `INDEX-QUOTE` for 300
+seconds (5 minutes), keyed by the stripped uppercase index code. Reads do not
+renew expiry. Prices remain in index points, not VND; this cache is separate
+from stock quotes and index membership.
+
+Unsupported indices and unavailable quotes return `None` and are not cached.
+Non-string input and lookup exceptions are logged with the original input,
+exception type/message, and traceback. They return `None` unless
+`raise_on_error` is supplied, regardless of its value, in which case the original
+exception is re-raised. Other keywords are ignored. Cancellation propagates
+without failure logging or caching.
+
 ## Index and exchange membership
 
 `vfinance.indices.get_index_members(index_code)` delegates to

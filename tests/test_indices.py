@@ -1,12 +1,14 @@
 import asyncio
 import json
 import logging
+from datetime import datetime
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from vfinance import _cache, indices
 from vfinance._utils import HttpResponse
+from vfinance.models import StockQuote
 
 
 @pytest.fixture(autouse=True)
@@ -271,6 +273,184 @@ def test_get_index_members_retries_adapter_failures_as_empty_results(
     assert asyncio.run(indices.get_index_members("VN30", raise_on_error=True)) == []
     assert asyncio.run(indices.get_index_members("vn30")) == ["BID"]
     assert transport.await_count == 2
+
+
+@pytest.fixture
+def index_quote() -> StockQuote:
+    return StockQuote(
+        timestamp=datetime.fromisoformat("2026-12-03T10:15:00+07:00"),
+        exchange="HOSE",
+        symbol="VN30",
+        market_price=1753.25,
+        open=1750.0,
+        high=1755.75,
+        low=1748.5,
+        close=1753.25,
+        volume=123456,
+    )
+
+
+@pytest.fixture
+def quote_lookup(monkeypatch: pytest.MonkeyPatch, index_quote: StockQuote) -> AsyncMock:
+    lookup = AsyncMock(return_value=index_quote)
+    monkeypatch.setattr(indices._dnse, "get_index_quote", lookup)
+    return lookup
+
+
+@pytest.mark.parametrize("index", ["VN30", "VN100", "VNINDEX", "HNX", "HNX30", "UPCOM"])
+def test_get_index_quote_shares_cache_for_normalized_codes(index: str, quote_lookup: AsyncMock) -> None:
+    first_code = f" {index.lower()} "
+
+    for code in [first_code, index, index.lower()]:
+        assert asyncio.run(indices.get_index_quote(code)) is quote_lookup.return_value
+
+    quote_lookup.assert_awaited_once_with(first_code)
+
+
+def test_get_index_quote_refreshes_after_five_minutes(
+    monkeypatch: pytest.MonkeyPatch, quote_lookup: AsyncMock, index_quote: StockQuote
+) -> None:
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(_cache, "monotonic", clock)
+    refreshed = index_quote.model_copy(update={"market_price": 1754.0, "close": 1754.0})
+    quote_lookup.side_effect = [index_quote, refreshed]
+
+    assert asyncio.run(indices.get_index_quote("VN30")) is index_quote
+    clock.return_value = 399.0
+    assert asyncio.run(indices.get_index_quote("vn30")) is index_quote
+    clock.return_value = 400.0
+    assert asyncio.run(indices.get_index_quote(" VN30 ")) is refreshed
+    assert quote_lookup.await_count == 2
+
+
+def test_get_index_quote_keeps_indices_and_membership_separate(
+    quote_lookup: AsyncMock, lookup: AsyncMock, index_quote: StockQuote
+) -> None:
+    other_quote = index_quote.model_copy(update={"symbol": "HNX30", "exchange": "HNX"})
+    quote_lookup.side_effect = [index_quote, other_quote]
+    lookup.return_value = ["BID"]
+
+    assert asyncio.run(indices.get_index_members("VN30")) == ["BID"]
+    assert asyncio.run(indices.get_index_quote("VN30")) is index_quote
+    assert asyncio.run(indices.get_index_quote("HNX30")) is other_quote
+    assert asyncio.run(indices.get_index_quote("vn30")) is index_quote
+    assert asyncio.run(indices.get_index_members("vn30")) == ["BID"]
+    assert quote_lookup.await_count == 2
+    lookup.assert_awaited_once()
+
+
+def test_get_index_quote_retries_unavailable_quotes_without_logging(
+    quote_lookup: AsyncMock, index_quote: StockQuote, caplog: pytest.LogCaptureFixture
+) -> None:
+    quote_lookup.side_effect = [None, index_quote]
+
+    assert asyncio.run(indices.get_index_quote("VN30", raise_on_error=False)) is None
+    assert asyncio.run(indices.get_index_quote("vn30")) is index_quote
+    assert asyncio.run(indices.get_index_quote(" VN30 ")) is index_quote
+    assert quote_lookup.await_count == 2
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+def test_get_index_quote_logs_and_retries_failures_without_caching(
+    quote_lookup: AsyncMock, index_quote: StockQuote, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = RuntimeError("Lookup failed")
+    quote_lookup.side_effect = [error, index_quote]
+
+    assert asyncio.run(indices.get_index_quote(" vn30 ")) is None
+    assert asyncio.run(indices.get_index_quote("VN30")) is index_quote
+    assert asyncio.run(indices.get_index_quote("vn30")) is index_quote
+    assert quote_lookup.await_count == 2
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None and record.exc_info[1] is error
+    assert " vn30 " in record.getMessage()
+    assert "RuntimeError: Lookup failed" in record.getMessage()
+
+
+@pytest.mark.parametrize("raise_on_error", [False, None, True])
+def test_get_index_quote_raises_the_logged_original_error_when_keyword_is_supplied(
+    raise_on_error: object, quote_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = RuntimeError("Lookup failed")
+    quote_lookup.side_effect = error
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(indices.get_index_quote("VN30", raise_on_error=raise_on_error))
+
+    assert raised.value is error
+    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
+    assert record.exc_info is not None and record.exc_info[1] is error
+
+
+@pytest.mark.parametrize("index", [None, 123])
+def test_get_index_quote_handles_non_string_input_before_fetching(index: object, quote_lookup: AsyncMock) -> None:
+    assert asyncio.run(indices.get_index_quote(index)) is None  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="index must be a string"):
+        asyncio.run(indices.get_index_quote(index, raise_on_error=False))  # type: ignore[arg-type]
+    quote_lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", ["", "HOSE", "UNKNOWN", "HOSE:VN30", "VN30.VN"])
+def test_get_index_quote_returns_none_for_unsupported_codes_without_http(
+    index: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = AsyncMock()
+    monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
+
+    assert asyncio.run(indices.get_index_quote(index, raise_on_error=True)) is None
+    transport.assert_not_awaited()
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
+def test_get_index_quote_propagates_cancellation_without_logging(
+    kwargs: dict[str, object], quote_lookup: AsyncMock, index_quote: StockQuote, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = asyncio.CancelledError()
+    quote_lookup.side_effect = [error, index_quote]
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(indices.get_index_quote("VN30", **kwargs))
+    assert raised.value is error
+    assert asyncio.run(indices.get_index_quote("VN30")) is index_quote
+    assert quote_lookup.await_count == 2
+    assert not [record for record in caplog.records if record.name == "vfinance.indices"]
+
+
+def test_get_index_quote_ignores_unrecognized_keywords(quote_lookup: AsyncMock, index_quote: StockQuote) -> None:
+    assert asyncio.run(indices.get_index_quote("VN30", unrelated=True, include_exchange_prefix=True)) is index_quote
+    quote_lookup.assert_awaited_once_with("VN30")
+
+
+def test_get_index_quote_delegates_to_the_http_backed_adapter(
+    monkeypatch: pytest.MonkeyPatch, index_quote: StockQuote
+) -> None:
+    transport = AsyncMock(
+        return_value=HttpResponse(
+            status=200,
+            content=json.dumps(
+                {
+                    "t": [int(index_quote.timestamp.timestamp())],
+                    "o": [index_quote.open],
+                    "h": [index_quote.high],
+                    "l": [index_quote.low],
+                    "c": [index_quote.close],
+                    "v": [index_quote.volume],
+                }
+            ),
+        )
+    )
+    monkeypatch.setattr(indices._dnse._utils, "fetch_url_async", transport)
+
+    assert asyncio.run(indices.get_index_quote(" vn30 ", raise_on_error=True)) == index_quote
+    assert asyncio.run(indices.get_index_quote("VN30")) == index_quote
+    transport.assert_awaited_once()
+    assert (
+        transport.await_args_list[0]
+        .args[0]
+        .startswith("https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=VN30&resolution=1&")
+    )
 
 
 @pytest.fixture
