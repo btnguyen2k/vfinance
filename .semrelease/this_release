@@ -3,3 +3,4 @@
 #   git log origin..HEAD | grep "^\s" > .semrelease/this_release
 #!VERSION=0.3.0
 - feat(events): add upcoming corporate action lookup
+- patch(events): include subscription prices for share issuances

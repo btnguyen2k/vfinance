@@ -36,7 +36,8 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
         list[vfinance.models.CorpAction]: A new list of matching immutable
             actions in their reported order. Each action describes its symbol,
             exchange, category, announcement details, entitlement and scheduled
-            action dates, and applicable cash dividend or share ratio.
+            action dates, and applicable cash dividend, subscription price,
+            or share ratio.
             Both filters must match when combined. Returns [] when no actions
             match. Input and lookup failures also return [] unless
             raise_on_error is supplied. New or revised announcements may not

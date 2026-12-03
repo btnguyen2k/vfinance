@@ -137,8 +137,9 @@ class CorpAction(BaseModel):
             None if action_date is None.
         url (str): Announcement or event-details URL; empty if unavailable.
         title (str): Announcement or event title.
-        amount (float | None): Finite cash dividend in VND per share, or None
-            when not applicable.
+        amount (float | None): Finite amount in VND per share: the cash dividend
+            for DIVIDEND or subscription price for ISSUE_SHARES. None when not
+            applicable.
         ratio (float | None): Finite number of new or offered shares per
             existing share, or None when not applicable.
 

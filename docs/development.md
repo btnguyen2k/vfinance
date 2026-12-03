@@ -448,11 +448,41 @@ Listing exchanges come from the bulk symbol-profile lookup. Its private
 `delay_seconds_between_batch` option controls randomized pauses between pages
 and profile batches; the public wrapper does not expose transport options.
 Missing scheduled action dates become `None`, and empty announcement URLs
-remain empty strings. Cash dividends are VND per share, and share ratios divide
-new or offered shares by existing shares; issuance prices are not cash dividends.
+remain empty strings. Cash dividends and subscription prices are VND per share,
+stored in `amount` for `DIVIDEND` and `ISSUE_SHARES`, respectively. Issuance
+prices must follow the price label, so a cash dividend from a combined
+announcement is not mistaken for the subscription price. Comma-grouped issuance
+prices such as `13,500` mean 13500 VND; other amounts retain their Vietnamese
+number formatting. Missing or invalid issuance prices raise an error. Share
+ratios divide new or offered shares by existing shares.
 
-Failures are not cached. They are logged through `vfinance.events`, including
-filter context, exception type/message, and the original traceback, and return
+`vfinance._dnse.get_corp_actions_history(ticker, **kwargs)` retrieves all
+available per-symbol history from `/senses-api/corporate-actions/history`,
+including all action types by default. Its optional `filter_action_types`
+accepts a nonempty list of strings and matches action codes without case
+sensitivity or surrounding whitespace. Omitted, empty, non-list, or mixed-type
+filters include all action types; unsupported codes in a valid list match no
+actions. It normalizes and checks returned symbols, shares the upcoming
+adapter's pagination, event-ID deduplication and repeated-page guard, and applies the same
+`delay_seconds_between_batch` validation and randomized inter-page pauses.
+It does not rely on page totals, short pages, or source ordering. Resolve the
+listing exchange once after finding relevant entries, and return actions sorted
+by ex-rights date ascending. Empty or entirely irrelevant history returns `[]`
+without a profile request; an unavailable required profile raises an error.
+
+Both adapters classify labels without case sensitivity. Financial parsing tries
+the action-specific `titleEvent` and `note` text before the shared article
+`title`, while retaining the original title on the model. Share ratios support
+both existing:new notation and percentages, converting percentages to new shares
+per existing share. Historical ratios also accept dot decimals when the token is
+not a valid Vietnamese grouped number; existing thousands separators and comma
+decimals retain their interpretation. Prefer action-specific financial details
+over ratios from shared multi-action articles. Transport, data, and cancellation
+errors propagate from the private history adapter without partial results.
+
+Failures in the public upcoming-actions wrapper are not cached. They are logged
+through `vfinance.events`, including filter context, exception type/message, and
+the original traceback, and return
 `[]` unless the presence-based `raise_on_error` keyword is supplied.
 Other keywords are ignored, and cancellation propagates without failure logging.
 

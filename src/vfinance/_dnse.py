@@ -22,6 +22,7 @@ __all__ = [
     "get_info_multi",
     "get_quote",
     "get_history",
+    "get_corp_actions_history",
     "get_index_members",
     "get_sector_members",
     "get_upcoming_corp_actions",
@@ -37,14 +38,16 @@ _CORP_ACTIONS_URL = "https://api-bo.dnse.com.vn/senses-api/corporate-actions"
 _MARKET_TIMEZONE = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
 _SECONDS_PER_DAY = 24 * 60 * 60
 _CORP_ACTION_TYPES: dict[str, utils.CorpActionType] = {
-    "Trả cổ tức bằng tiền mặt": utils.DIVIDEND,
-    "Thưởng cổ phiếu": utils.BONUS_SHARES,
-    "Trả cổ tức bằng cổ phiếu": utils.STOCK_DIVIDEND,
-    "Họp ĐHCĐ bất thường": utils.EGM,
-    "Họp ĐHCĐ thường niên": utils.AGM,
-    "Phát hành thêm": utils.ISSUE_SHARES,
+    "trả cổ tức bằng tiền mặt": utils.DIVIDEND,
+    "thưởng cổ phiếu": utils.BONUS_SHARES,
+    "trả cổ tức bằng cổ phiếu": utils.STOCK_DIVIDEND,
+    "họp đhcđ bất thường": utils.EGM,
+    "họp đhcđ thường niên": utils.AGM,
+    "phát hành thêm": utils.ISSUE_SHARES,
 }
 _CORP_ACTION_NUMBER = r"\d+(?:\.\d{3})*(?:,\d+)?"
+_CORP_ACTION_RATIO_NUMBER = rf"(?:{_CORP_ACTION_NUMBER}|\d+\.\d+)"
+_CORP_ACTION_COMMA_GROUPED_NUMBER = r"\d{1,3}(?:,\d{3})+"
 
 
 async def get_info(ticker: str) -> models.SymbolInfo | None:
@@ -485,6 +488,88 @@ async def get_history(ticker: str, num_days: int = 30) -> list[models.StockQuote
     return [models.StockQuote(exchange=info.exchange, symbol=symbol, **data) for data in history_data]
 
 
+async def get_corp_actions_history(ticker: str, **kwargs: object) -> list[models.CorpAction]:
+    """Retrieve corporate-action history for a VN stock symbol.
+
+    Args:
+        ticker (str): CODE, EXCHANGE:CODE, or CODE.VN, such as fpt,
+            HOSE:FPT, or FPT.VN. Case and surrounding whitespace are ignored.
+            CODE may contain single dots between nonempty ASCII alphanumeric
+            parts, but must not end with .VN. An exchange prefix contains only
+            ASCII letters and cannot be combined with .VN.
+        **kwargs (object): Optional lookup preferences. Other keywords are
+            ignored. Supported options:
+            filter_action_types (list[str]): Action types to retain: DIVIDEND,
+                BONUS_SHARES, STOCK_DIVIDEND, ISSUE_SHARES, AGM, EGM, or OTHER.
+                Matching ignores case and surrounding whitespace. Omitted,
+                empty, non-list values, or lists containing any non-string
+                value include all action types. Unsupported codes match no
+                actions.
+            delay_seconds_between_batch (int | float): Pause endpoint in
+                seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
+                or non-positive values use 0.5. Before another history page,
+                pause for a uniformly random duration between 0.25 seconds
+                and this value. Positive values below 0.25 are used unchanged.
+
+    Returns:
+        list[vfinance.models.CorpAction]: Matching immutable actions ordered
+            oldest to newest by ex_rights_date, with an uppercase bare symbol
+            and authoritative listing exchange. All action types are included
+            unless filtered. Cash dividends and issuance prices are VND per
+            share; ratios are new or offered shares per existing share.
+            Missing scheduled action dates are None, and unavailable URLs are
+            empty strings.
+            Distinct event IDs are retained even when dates coincide.
+            Returns an empty list for empty history or no matching actions.
+            Scheduled action dates do not establish that an action has
+            completed; available history is not guaranteed complete.
+
+    Raises:
+        TypeError: ticker is not a string.
+        RuntimeError: An HTTP request fails, pagination makes no progress, or
+            the listing profile needed to resolve an exchange is unavailable.
+        json.JSONDecodeError: A successful HTTP response is not valid JSON.
+        ValueError: ticker is malformed, a response, required field, date,
+            dividend amount, issuance price, or share ratio is invalid, or
+            the HTTP content encoding is unsupported.
+        pydantic.ValidationError: A returned model's fields are invalid.
+        urllib.error.URLError: A connection or redirect failure occurs.
+        OSError: A socket timeout, response-reading failure, or invalid gzip
+            response occurs.
+        http.client.HTTPException: An HTTP response is invalid or incomplete.
+        EOFError: A compressed response is truncated.
+        zlib.error: A compressed response cannot be decoded.
+        asyncio.CancelledError: The task awaiting the lookup is canceled.
+    """
+    symbol = utils.normalize_ticker(ticker)
+    delay = _get_batch_delay(kwargs.get("delay_seconds_between_batch"))
+    requested_types = kwargs.get("filter_action_types")
+    action_types = (
+        {value.strip().upper() for value in requested_types}
+        if isinstance(requested_types, list)
+        and requested_types
+        and all(isinstance(value, str) for value in requested_types)
+        else None
+    )
+    entries: list[dict[str, object]] = []
+    for entry_symbol, entry in await _fetch_corp_actions(f"{_CORP_ACTIONS_URL}/history", delay, symbol):
+        if entry_symbol != symbol:
+            continue
+        action_type = _get_corp_action_type(entry)
+        if action_types is None or action_type in action_types:
+            entries.append(entry)
+    if not entries:
+        return []
+
+    profile = await get_info(symbol)
+    if profile is None:
+        raise RuntimeError(f"DNSE corporate-action listing profile unavailable for {symbol}")
+    return sorted(
+        (_parse_corp_action(entry, profile) for entry in entries),
+        key=lambda action: action.ex_rights_date,
+    )
+
+
 async def get_index_members(index_code: str) -> list[str]:
     """Retrieve member symbols for a supported VN index or exchange from DNSE/Entrade API.
 
@@ -575,16 +660,18 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
     Returns:
         list[vfinance.models.CorpAction]: Actions in first-seen response order,
             deduplicated by event ID, with normalized symbols and listing
-            exchanges. Cash amounts are VND per share; ratios are new or
-            offered shares per existing share. Missing action dates are None.
+            exchanges. Cash dividends and issuance prices are VND per share;
+            ratios are new or offered shares per existing share.
+            Missing action dates are None.
             An empty feed returns an empty list.
 
     Raises:
         RuntimeError: An HTTP request fails, pagination makes no progress, or
             a listing profile needed to resolve an exchange is unavailable.
         json.JSONDecodeError: A response is not valid JSON.
-        ValueError: A response, required field, date, cash amount, or share
-            ratio is invalid, or the HTTP content encoding is unsupported.
+        ValueError: A response, required field, date, dividend amount, issuance
+            price, or share ratio is invalid, or the HTTP content encoding is
+            unsupported.
         pydantic.ValidationError: A returned model's fields are invalid.
         urllib.error.URLError: A connection or redirect failure occurs.
         OSError: A socket timeout, response-reading failure, or invalid gzip
@@ -595,11 +682,26 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
         asyncio.CancelledError: The task awaiting the lookup is canceled.
     """
     delay = _get_batch_delay(kwargs.get("delay_seconds_between_batch"))
+    entries = await _fetch_corp_actions(_CORP_ACTIONS_URL, delay)
+    if not entries:
+        return []
+    symbols = list(dict.fromkeys(symbol for symbol, _ in entries))
+    profiles = await get_info_multi(symbols, delay_seconds_between_batch=delay)
+    missing = [symbol for symbol in symbols if symbol not in profiles]
+    if missing:
+        raise RuntimeError(f"DNSE corporate-action listing profiles unavailable for {', '.join(missing)}")
+    return [_parse_corp_action(entry, profiles[symbol]) for symbol, entry in entries]
+
+
+async def _fetch_corp_actions(
+    url: str, delay: int | float, symbol: str | None = None
+) -> list[tuple[str, dict[str, object]]]:
     entries: list[tuple[str, dict[str, object]]] = []
     seen_ids: set[int] = set()
     page = 1
+    symbol_query = f"symbol={symbol}&" if symbol is not None else ""
     while True:
-        response = await _utils.fetch_url_async(f"{_CORP_ACTIONS_URL}?page={page}&page_size=100")
+        response = await _utils.fetch_url_async(f"{url}?{symbol_query}page={page}&page_size=100")
         if not response.is_successful():
             raise RuntimeError(f"DNSE corporate-action lookup returned HTTP {response.status}")
         payload = json.loads(response.content)
@@ -616,29 +718,29 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
                 raise ValueError("DNSE corporate-action eventId must be an integer")
             if event_id in seen_ids:
                 continue
-            symbol = entry.get("symbol")
-            if not isinstance(symbol, str):
+            entry_symbol = entry.get("symbol")
+            if not isinstance(entry_symbol, str):
                 raise ValueError("DNSE corporate-action symbol must be text")
-            entries.append((utils.normalize_ticker(symbol), entry))
+            entries.append((utils.normalize_ticker(entry_symbol), entry))
             seen_ids.add(event_id)
         if len(seen_ids) == previous_count:
             raise RuntimeError("DNSE corporate-action pagination returned no new event IDs")
         page += 1
         await asyncio.sleep(random.uniform(0.25, delay))
+    return entries
 
-    if not entries:
-        return []
-    symbols = list(dict.fromkeys(symbol for symbol, _ in entries))
-    profiles = await get_info_multi(symbols, delay_seconds_between_batch=delay)
-    missing = [symbol for symbol in symbols if symbol not in profiles]
-    if missing:
-        raise RuntimeError(f"DNSE corporate-action listing profiles unavailable for {', '.join(missing)}")
-    return [_parse_corp_action(entry, profiles[symbol]) for symbol, entry in entries]
+
+def _get_corp_action_type(entry: dict[str, object]) -> utils.CorpActionType:
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("DNSE corporate-action name must be nonempty text")
+    return _CORP_ACTION_TYPES.get(name.strip().casefold(), utils.OTHER)
 
 
 def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> models.CorpAction:
+    action_type = _get_corp_action_type(entry)
     text: dict[str, str] = {}
-    for field in ("name", "title", "url", "exRightsDate", "recordDate"):
+    for field in ("title", "url", "exRightsDate", "recordDate"):
         value = entry.get(field)
         if not isinstance(value, str):
             raise ValueError(f"DNSE corporate-action {field} must be text")
@@ -649,30 +751,50 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
     if raw_action_date is not None and not isinstance(raw_action_date, str):
         raise ValueError("DNSE corporate-action actionDate must be text or null")
     action_date = datetime.fromisoformat(raw_action_date) if raw_action_date else None
-    action_type = _CORP_ACTION_TYPES.get(text["name"].strip(), utils.OTHER)
+    descriptions: list[str] = []
+    for field in ("titleEvent", "note"):
+        value = entry.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"DNSE corporate-action {field} must be text or null")
+        if value:
+            descriptions.append(value)
+    descriptions.append(text["title"])
     amount = None
     ratio = None
     if action_type == utils.DIVIDEND:
-        match = re.search(
+        match = _find_corp_action_detail(
             rf"(?<![\d.,+-])({_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
-            text["title"],
-            re.IGNORECASE,
+            descriptions,
         )
         if match is None:
-            raise ValueError(f"DNSE corporate-action title for {profile.symbol} is missing a dividend amount")
+            raise ValueError(f"DNSE corporate-action details for {profile.symbol} are missing a dividend amount")
         amount = _parse_corp_action_number(match[1])
     elif action_type in {utils.BONUS_SHARES, utils.STOCK_DIVIDEND, utils.ISSUE_SHARES}:
-        match = re.search(
-            rf"t[ỷỉ]\s*lệ\s*({_CORP_ACTION_NUMBER})\s*:\s*({_CORP_ACTION_NUMBER})(?![\d.,])",
-            text["title"],
-            re.IGNORECASE,
+        match = _find_corp_action_detail(
+            rf"t[ỷỉ]\s*lệ\s*({_CORP_ACTION_RATIO_NUMBER})"
+            rf"(?:\s*:\s*({_CORP_ACTION_RATIO_NUMBER})(?!\d|[.,]\d)|\s*%)",
+            descriptions,
         )
         if match is None:
-            raise ValueError(f"DNSE corporate-action title for {profile.symbol} is missing a share ratio")
-        existing, additional = (_parse_corp_action_number(value) for value in match.groups())
-        if existing == 0:
-            raise ValueError("DNSE corporate-action share ratio denominator must be positive")
-        ratio = additional / existing
+            raise ValueError(f"DNSE corporate-action details for {profile.symbol} are missing a share ratio")
+        first = _parse_corp_action_number(match[1])
+        if match[2] is None:
+            ratio = first / 100
+        else:
+            if first == 0:
+                raise ValueError("DNSE corporate-action share ratio denominator must be positive")
+            ratio = _parse_corp_action_number(match[2]) / first
+    if action_type == utils.ISSUE_SHARES:
+        match = _find_corp_action_detail(
+            rf"giá\s*({_CORP_ACTION_COMMA_GROUPED_NUMBER}|{_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
+            descriptions,
+        )
+        if match is None:
+            raise ValueError(f"DNSE corporate-action details for {profile.symbol} are missing an issuance price")
+        price = match[1]
+        if re.fullmatch(_CORP_ACTION_COMMA_GROUPED_NUMBER, price) is not None:
+            price = price.replace(",", "")
+        amount = _parse_corp_action_number(price)
     return models.CorpAction(
         exchange=profile.exchange,
         symbol=profile.symbol,
@@ -687,8 +809,18 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
     )
 
 
+def _find_corp_action_detail(pattern: str, descriptions: list[str]) -> re.Match[str] | None:
+    for description in descriptions:
+        match = re.search(pattern, description, re.IGNORECASE)
+        if match is not None:
+            return match
+    return None
+
+
 def _parse_corp_action_number(value: str) -> float:
-    number = float(value.replace(".", "").replace(",", "."))
+    if re.fullmatch(_CORP_ACTION_NUMBER, value) is not None:
+        value = value.replace(".", "").replace(",", ".")
+    number = float(value)
     if not math.isfinite(number):
         raise ValueError("DNSE corporate-action amounts and ratios must be finite")
     return number
