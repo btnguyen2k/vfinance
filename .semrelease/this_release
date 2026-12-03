@@ -6,3 +6,4 @@
 - patch(events): include subscription prices for share issuances
 - feat(stocks): add corporate actions and price adjustments to history
 - feat(indices): add API to return supported sector slugs and names
+- build(deps): make CloudScraper and Playwright optional

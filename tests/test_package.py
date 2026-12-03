@@ -15,14 +15,24 @@ from vfinance import _dnse
 from vfinance.models import CorpAction, StockQuote, SymbolInfo
 
 
-def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "unavailable_packages",
+    [(), ("cloudscraper",), ("playwright",), ("cloudscraper", "playwright")],
+    ids=["all-transports", "without-cloudscraper", "without-playwright", "without-optional-transports"],
+)
+def test_package_imports_without_repository_on_python_path(
+    tmp_path: Path, unavailable_packages: tuple[str, ...]
+) -> None:
     result = subprocess.run(
         [
             sys.executable,
             "-I",
             "-c",
+            "import sys; "
+            f"sys.modules.update({dict.fromkeys(unavailable_packages)!r}); "
             "import asyncio; import json; import vfinance; "
             "from importlib.resources import files; "
+            "from unittest.mock import AsyncMock; "
             "import vfinance._cache as cache; "
             "import vfinance._dnse as dnse; "
             "import vfinance.events as events; "
@@ -36,7 +46,7 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "from vfinance.indices import get_index_members, get_sector_list, get_sector_members; "
             "from vfinance.models import CorpAction, StockQuote, SymbolInfo; "
             "from vfinance.stocks import get_info, get_info_multi, get_quote, get_history; "
-            "from vfinance._utils import fetch_url_async; "
+            "from vfinance._utils import HttpResponse, fetch_url_async; "
             "from vfinance.utils import AGM, BONUS_SHARES, DIVIDEND, EGM, ISSUE_SHARES, OTHER, "
             "STOCK_DIVIDEND, CorpActionType, normalize_ticker; "
             "assert CorpActionType.__module__ == 'vfinance.utils'; "
@@ -52,6 +62,11 @@ def test_package_imports_without_repository_on_python_path(tmp_path: Path) -> No
             "files('vfinance').joinpath('resources', 'dnse_gics_sectors.json')"
             ".read_text(encoding='utf-8'))['data']; "
             "assert asyncio.run(get_sector_list()); "
+            "dnse._utils.fetch_url_async = AsyncMock(return_value=HttpResponse("
+            "status=200, content=json.dumps({'data': "
+            "[{'symbol': 'FPT', 'floor': 'HOSE', 'companyName': 'FPT'}]}))); "
+            "profile = asyncio.run(stocks.get_info('FPT', raise_on_error=True)); "
+            "assert profile is not None and profile.symbol == 'FPT'; "
             "assert all(getattr(indices, name).__module__ == 'vfinance.indices' "
             "for name in indices.__all__); "
             "assert all(getattr(stocks, name).__module__ == 'vfinance.stocks' "

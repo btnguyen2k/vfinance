@@ -74,6 +74,12 @@ The `dev` group also includes uv, making it available when `.venv` is activated.
 A fresh machine still needs an initial uv installation before `uv sync` can run;
 GitHub Actions uses `astral-sh/setup-uv` for that bootstrap.
 
+CloudScraper and Playwright share the optional runtime extra `web-crawler`.
+The `dev` group includes both clients so all HTTP-helper
+tests run with the normal contributor and CI commands. A runtime-only checkout
+can use `uv sync --locked --no-dev`; add `--extra web-crawler` only when those
+private helpers are needed.
+
 Use `uv run --locked ruff format .` to apply formatting. To use another supported
 interpreter, replace `3.12` in the sync command with its version.
 CI checks Python 3.12 and the latest stable Python on Linux and Windows, then
@@ -575,6 +581,10 @@ sleeping.
 ## HTTP utilities
 
 Private helpers in `vfinance._utils` return `HttpResponse` objects.
+CloudScraper and Playwright client types are imported only for type checking.
+Public data APIs use the standard-library helper and require neither optional
+client. The other helpers still use caller-owned scraper or browser objects.
+
 `fetch_url_async(url, **kwargs)` uses only standard-library HTTP operations:
 it copies `headers` into a GET request and accepts a socket `timeout` in seconds
 (30 by default; invalid values fall back to 30). HTTP(S) redirects are followed unless
@@ -618,8 +628,9 @@ The unit tests mock browser APIs and do not require browser downloads.
 ## Dependency management
 
 Use `uv add <package>` for runtime dependencies and `uv add --dev <package>` for
-development tools. Use `uv remove <package>` or `uv remove --dev <package>` to
-remove them. uv updates `pyproject.toml`, `uv.lock`, and the environment together.
+development tools. Use `uv add --optional <extra> <package>` for optional
+runtime dependencies. Use `uv remove <package>` or `uv remove --dev <package>`
+to remove them. uv updates `pyproject.toml`, `uv.lock`, and the environment together.
 
 Keep an explicit upper bound on each direct dependency; raise it deliberately
 when adopting a new major version. For example, use
