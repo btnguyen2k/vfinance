@@ -9,3 +9,4 @@
 - build(deps): make CloudScraper and Playwright optional
 - feat(indices): add index quote lookup
 - feat(indices): add daily index history lookup
+- feat(sectors): add sector snapshot lookups

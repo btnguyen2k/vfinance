@@ -532,10 +532,32 @@ cancellation follow the public index-membership API.
 
 ## Sector snapshots
 
+`vfinance.sectors.get_all_sector_snapshots(**kwargs)` retrieves the market-wide
+dataset through `vfinance._dnse.get_all_sector_snapshots`. Successful results,
+including empty dictionaries, are cached in `SECTOR-SNAPSHOTS` under `ALL` for
+900 seconds (15 minutes). The adapter result is copied before caching.
+Nonempty bulk results return the cached dictionary of immutable
+`models.SectorVolatility` objects directly; callers must copy the mapping
+before changing its entries. Empty results return `{}`. Reads do not renew
+expiry.
+
+`vfinance.sectors.get_sector_snapshot(sector, **kwargs)` uses the same
+name/slug resolver as sector membership. Unsupported names/slugs and unavailable
+definitions return `None` without retrieving snapshots. Supported inputs
+delegate to the public bulk lookup and select the normalized slug from that
+shared dataset; a missing entry returns `None`.
+
+Bulk lookup failures are logged once through `vfinance.sectors` and return `{}`
+unless `raise_on_error` is present, regardless of its value, in which case the
+original exception propagates. The single-sector lookup logs its input failures
+and returns `None` by default, while leaving lookup failure handling to the bulk
+API. Errors are not cached, other keywords are ignored, and cancellation
+propagates without failure logging.
+
 `vfinance._dnse.get_all_sector_snapshots(**kwargs)` retrieves one all-sector
 snapshot and returns immutable `models.SectorVolatility` objects keyed by sector
 slug. All keywords are ignored. A valid empty sector list returns `{}`; this
-private adapter has no cache or public wrapper.
+private adapter has no cache.
 
 `vfinance._dnse_mqtt` connects anonymously to
 `wss://datafeed.dnse.com.vn/wss`, subscribes to `stats/sector/volatility`, and

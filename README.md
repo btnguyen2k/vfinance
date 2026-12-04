@@ -15,6 +15,7 @@ Fetch Vietnam stock market data from public sources.
 | **Index history**      | Analyze daily benchmark values, trends, and trading activity.                                 |
 | **Index membership**   | Build watchlists from index constituents or exchange-wide symbol lists.                       |
 | **Sector membership**  | Build industry-focused watchlists for peer comparisons and sector research.                   |
+| **Sector snapshots**   | Compare sector price returns, traded activity, and market capitalization.                     |
 | **Corporate actions**  | Review announced dividends, share entitlements, issuance, and shareholder meetings.           |
 
 ## Usage
@@ -240,6 +241,37 @@ asyncio.run(main())
 
 Unsupported sectors, unavailable member lists, and unexpected failures return `[]`.
 Pass `raise_on_error=True` to re-raise unexpected exceptions.
+
+### Compare sector trading snapshots
+
+Use `sectors.get_all_sector_snapshots` for a dictionary keyed by sector slug,
+or `sectors.get_sector_snapshot` for one supported industry-group name or slug.
+
+```python
+import asyncio
+
+from vfinance import sectors
+
+
+async def main() -> None:
+    snapshots = await sectors.get_all_sector_snapshots()
+    for slug, snapshot in snapshots.items():
+        print(slug, snapshot.volatility, snapshot.volume)
+
+    banking = await sectors.get_sector_snapshot("ngan-hang")
+    if banking is not None:
+        print(banking.timestamp_str, banking.market_cap, banking.gross_trade_value)
+
+
+asyncio.run(main())
+```
+
+Returns use percentage points, volume counts shares, and capitalization and
+traded value use VND. These snapshots describe sector activity and returns,
+not sector index levels or OHLC history. The bulk lookup returns `{}` when no
+snapshots are available; an unsupported or unavailable single sector returns
+`None`. Unexpected failures use the same defaults and can be re-raised with
+`raise_on_error=True`.
 
 ### Review current and upcoming corporate actions
 

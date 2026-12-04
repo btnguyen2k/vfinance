@@ -7,8 +7,9 @@ Implementation status is tracked here, separately from the
 
 The package provides packaging and development tooling, private async HTTP
 utilities, and async public APIs for symbol information, stock and index quotes
-and daily history, index/exchange membership, sector discovery and
-membership, and current/upcoming corporate actions for HOSE, HNX, and UPCOM.
+and daily history, index/exchange membership, sector discovery, membership,
+and activity snapshots, and current/upcoming corporate actions for HOSE, HNX,
+and UPCOM.
 
 A private adapter also supports historical corporate actions; a standalone
 public API for this capability is not yet available.
@@ -23,6 +24,7 @@ public API for this capability is not yet available.
 - [x] Fetch index daily history in index points.
 - [x] Fetch index constituents and exchange-wide symbol lists.
 - [x] List supported sectors and fetch sector members.
+- [x] Fetch sector activity and price-return snapshots individually or market-wide.
 - [x] Fetch current and upcoming corporate actions, including dividends and share entitlements.
 
 ## Planned public capabilities
