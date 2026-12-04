@@ -1,5 +1,20 @@
 # vfinance Release Notes
 
+## 2026-12-04 - v0.3.0
+
+### Added/Refactoring/Deprecation
+
+- Feat(events): add upcoming corporate action lookup
+- Feat(indices): add API to return supported sector slugs and names
+- Feat(indices): add daily index history lookup
+- Feat(indices): add index quote lookup
+- Feat(sectors): add sector snapshot lookups
+- Feat(stocks): add corporate actions and price adjustments to history
+
+### Fixed/Improvements
+
+- Patch(events): include subscription prices for share issuances
+
 ## 2026-12-02 - v0.2.0
 
 ### Added/Refactoring/Deprecation
