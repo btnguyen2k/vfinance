@@ -1,14 +1,14 @@
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from vfinance import _cache, stocks
+from vfinance import _cache, stocks, utils
 from vfinance._utils import HttpResponse
-from vfinance.models import StockQuote, SymbolInfo
+from vfinance.models import CorpAction, StockQuote, SymbolInfo
 
 
 @pytest.fixture(autouse=True)
@@ -584,7 +584,14 @@ def history_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
 
 
 @pytest.fixture
-def history_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+def corp_actions_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    lookup = AsyncMock(return_value=[])
+    monkeypatch.setattr(stocks._dnse, "get_corp_actions_history", lookup)
+    return lookup
+
+
+@pytest.fixture
+def history_lookup(monkeypatch: pytest.MonkeyPatch, corp_actions_lookup: AsyncMock) -> AsyncMock:
     lookup = AsyncMock()
     monkeypatch.setattr(stocks._dnse, "get_history", lookup)
     return lookup
@@ -594,6 +601,30 @@ def history_lookup(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 def history(history_now: datetime, quote: StockQuote) -> list[StockQuote]:
     end = history_now.replace(hour=0, minute=0, second=0, microsecond=0)
     return [quote.model_copy(update={"timestamp": end - timedelta(days=days)}) for days in (35, 30, 5, 3, 0)]
+
+
+@pytest.fixture
+def adjustment_history(history: list[StockQuote]) -> list[StockQuote]:
+    current = history[2].model_copy(update={"timestamp": history[2].timestamp + timedelta(hours=15), "close": 11_000.0})
+    previous = current.model_copy(update={"timestamp": current.timestamp - timedelta(days=1), "close": 12_000.0})
+    return [previous, current]
+
+
+@pytest.fixture
+def history_corp_action(history_now: datetime) -> CorpAction:
+    ex_date = history_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=5)
+    return CorpAction(
+        exchange="HOSE",
+        symbol="FPT",
+        action_type=utils.DIVIDEND,
+        ex_rights_date=ex_date,
+        record_date=ex_date + timedelta(days=1),
+        action_date=None,
+        url="",
+        title="Cash dividend",
+        amount=1000.0,
+        ratio=None,
+    )
 
 
 @pytest.mark.parametrize("code", ["FPT", "ABC.Z"])
@@ -811,6 +842,7 @@ def test_get_history_integrates_daily_quotes_and_listing_exchange(
     monkeypatch: pytest.MonkeyPatch, history_now: datetime
 ) -> None:
     monkeypatch.setattr(stocks._dnse, "datetime", stocks.datetime)
+    monkeypatch.setattr(stocks._dnse.asyncio, "sleep", AsyncMock())
     end = int(history_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     fetch = AsyncMock(
         side_effect=[
@@ -831,6 +863,32 @@ def test_get_history_integrates_daily_quotes_and_listing_exchange(
                 status=200,
                 content=json.dumps({"data": [{"symbol": "FPT", "floor": "HOSE", "companyName": "FPT"}]}),
             ),
+            HttpResponse(
+                status=200,
+                content=json.dumps(
+                    {
+                        "corporateActions": [
+                            {
+                                "eventId": 1,
+                                "symbol": "FPT",
+                                "name": "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+                                "title": "Tr\u1ea3 c\u1ed5 t\u1ee9c 1000 \u0111\u1ed3ng/CP",
+                                "url": "",
+                                "exRightsDate": (history_now - timedelta(days=3))
+                                .replace(hour=0, minute=0, second=0, microsecond=0)
+                                .isoformat(),
+                                "recordDate": (history_now - timedelta(days=2)).isoformat(),
+                                "actionDate": None,
+                            }
+                        ]
+                    }
+                ),
+            ),
+            HttpResponse(status=200, content='{"corporateActions":[]}'),
+            HttpResponse(
+                status=200,
+                content=json.dumps({"data": [{"symbol": "FPT", "floor": "HOSE", "companyName": "FPT"}]}),
+            ),
         ]
     )
     monkeypatch.setattr(stocks._dnse._utils, "fetch_url_async", fetch)
@@ -842,6 +900,9 @@ def test_get_history_integrates_daily_quotes_and_listing_exchange(
     assert result[0].close == 45_600.0
     assert result[0].market_price == 45_600.0
     assert result[0].volume == 456
+    assert result[0].price_adjustment == 43_700.0
+    assert len(result[0].corp_actions) == 1
+    assert result[0].corp_actions[0].amount == 1000.0
     assert len(asyncio.run(stocks.get_history("FPT.VN", 60))) == 2
     assert fetch.await_args_list == [
         call(
@@ -849,4 +910,360 @@ def test_get_history_integrates_daily_quotes_and_listing_exchange(
             f"?symbol=FPT&resolution=1D&from={end - 1826 * 86400}&to={end}"
         ),
         call("https://api.dnse.com.vn/market-api/tickers?symbol=FPT"),
+        call("https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page=1&page_size=100"),
+        call("https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page=2&page_size=100"),
+        call("https://api.dnse.com.vn/market-api/tickers?symbol=FPT"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("action_type", "amount", "ratio", "expected"),
+    [
+        (utils.DIVIDEND, 1000.0, None, 11_000.0),
+        (utils.BONUS_SHARES, None, 0.2, 10_000.0),
+        (utils.STOCK_DIVIDEND, None, 0.5, 8000.0),
+        (utils.ISSUE_SHARES, 10_000.0, 0.25, 11_600.0),
+        (utils.ISSUE_SHARES, 20_000.0, 0.25, 13_600.0),
+    ],
+)
+def test_get_history_adjusts_each_action_using_a_close_before_the_window(
+    action_type: utils.CorpActionType,
+    amount: float | None,
+    ratio: float | None,
+    expected: float,
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    action = history_corp_action.model_copy(update={"action_type": action_type, "amount": amount, "ratio": ratio})
+    history_lookup.return_value = list(reversed(adjustment_history))
+    corp_actions_lookup.return_value = [action]
+
+    (quote,) = asyncio.run(stocks.get_history("FPT", 5))
+
+    assert quote.corp_actions == (action,)
+    assert quote.price_adjustment == pytest.approx(expected)
+    assert quote.close == adjustment_history[-1].close
+    assert quote.market_price == adjustment_history[-1].market_price
+    assert _cache.get("STOCK-HISTORY", "FPT") == adjustment_history
+    assert adjustment_history[-1].corp_actions == ()
+    assert adjustment_history[-1].price_adjustment is None
+
+
+@pytest.mark.parametrize(
+    ("action_type", "amount", "ratio", "expected"),
+    [
+        (utils.DIVIDEND, 1000.0, None, 11_000.0),
+        (utils.BONUS_SHARES, None, 0.2, 10_000.0),
+        (utils.STOCK_DIVIDEND, None, 0.5, 8000.0),
+        (utils.ISSUE_SHARES, 10_000.0, 0.25, 11_600.0),
+    ],
+)
+def test_get_history_deduplicates_same_day_actions_without_changing_cached_history(
+    action_type: utils.CorpActionType,
+    amount: float | None,
+    ratio: float | None,
+    expected: float,
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    action = history_corp_action.model_copy(update={"action_type": action_type, "amount": amount, "ratio": ratio})
+    duplicate = action.model_copy(
+        update={
+            "title": "Another announcement for the same entitlement",
+            "url": "https://example.test/events/duplicate",
+            "ex_rights_date": action.ex_rights_date.astimezone(UTC),
+            "record_date": action.record_date + timedelta(days=1),
+            "action_date": action.record_date + timedelta(days=14),
+        }
+    )
+    raw_actions = [action, duplicate]
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = raw_actions
+
+    for ticker in ("FPT", "HOSE:FPT"):
+        (quote,) = asyncio.run(stocks.get_history(ticker, 5))
+
+        assert quote.corp_actions == (action,)
+        assert quote.price_adjustment == pytest.approx(expected)
+
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") == raw_actions
+    assert _cache.get("STOCK-HISTORY", "FPT") == adjustment_history
+    corp_actions_lookup.assert_awaited_once_with("FPT")
+
+
+@pytest.mark.parametrize(
+    ("base_updates", "distinct_updates", "expected"),
+    [
+        (
+            {"action_type": utils.BONUS_SHARES, "amount": None, "ratio": 0.2},
+            {"action_type": utils.STOCK_DIVIDEND},
+            8000.0,
+        ),
+        ({}, {"amount": 2000.0}, 9000.0),
+        (
+            {"action_type": utils.BONUS_SHARES, "amount": None, "ratio": 0.2},
+            {"ratio": 0.5},
+            6000.0,
+        ),
+    ],
+    ids=["different-type", "different-amount", "different-ratio"],
+)
+def test_get_history_keeps_same_day_actions_when_any_financial_field_differs(
+    base_updates: dict[str, object],
+    distinct_updates: dict[str, object],
+    expected: float,
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    first = history_corp_action.model_copy(update=base_updates)
+    second = first.model_copy(update=distinct_updates)
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = [first, second]
+
+    (quote,) = asyncio.run(stocks.get_history("FPT", 5))
+
+    assert quote.corp_actions == (first, second)
+    assert quote.price_adjustment == pytest.approx(expected)
+
+
+def test_get_history_deduplicates_actions_independently_for_each_market_date(
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    earlier = history_corp_action.model_copy(
+        update={"ex_rights_date": history_corp_action.ex_rights_date - timedelta(days=1)}
+    )
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = [
+        earlier,
+        history_corp_action,
+        earlier.model_copy(update={"title": "Repeated announcement"}),
+    ]
+
+    previous, current = asyncio.run(stocks.get_history("FPT", 30))
+
+    assert previous.corp_actions == (earlier,)
+    assert previous.price_adjustment is None
+    assert current.corp_actions == (history_corp_action,)
+    assert current.price_adjustment == 11_000.0
+
+
+def test_get_history_matches_naive_ex_rights_dates_in_market_timezone(
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    action = history_corp_action.model_copy(
+        update={"ex_rights_date": history_corp_action.ex_rights_date.replace(tzinfo=None)}
+    )
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = [action]
+
+    (quote,) = asyncio.run(stocks.get_history("FPT", 5))
+
+    assert quote.corp_actions == (action,)
+    assert quote.price_adjustment == 11_000.0
+    assert action.ex_rights_date.tzinfo is None
+
+
+def test_get_history_sums_independent_same_day_action_deltas(
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    actions = [
+        history_corp_action,
+        history_corp_action.model_copy(update={"action_type": utils.BONUS_SHARES, "amount": None, "ratio": 0.2}),
+        history_corp_action.model_copy(update={"action_type": utils.STOCK_DIVIDEND, "amount": None, "ratio": 0.5}),
+        history_corp_action.model_copy(update={"action_type": utils.ISSUE_SHARES, "amount": 10_000.0, "ratio": 0.25}),
+    ]
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = actions
+
+    (quote,) = asyncio.run(stocks.get_history("FPT", 5))
+
+    assert quote.corp_actions == tuple(actions)
+    assert quote.price_adjustment == pytest.approx(4600.0)
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") == actions
+
+
+@pytest.mark.parametrize("missing", ["previous_quote", "previous_close"])
+def test_get_history_attaches_actions_without_inventing_a_missing_previous_close(
+    missing: str,
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    if missing == "previous_quote":
+        adjustment_history = adjustment_history[1:]
+    else:
+        adjustment_history = [adjustment_history[0].model_copy(update={"close": None}), adjustment_history[1]]
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = [history_corp_action]
+
+    (quote,) = asyncio.run(stocks.get_history("FPT", 5))
+
+    assert quote.corp_actions == (history_corp_action,)
+    assert quote.price_adjustment is None
+
+
+def test_get_history_filters_cached_actions_by_ticker_type_and_calendar_window(
+    monkeypatch: pytest.MonkeyPatch,
+    history_now: datetime,
+    history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    history = [quote.model_copy(update={"close": 12_000.0}) for quote in history]
+    old = history_corp_action.model_copy(update={"ex_rights_date": history[0].timestamp})
+    current = history_corp_action.model_copy(update={"ex_rights_date": history[2].timestamp.astimezone(UTC)})
+    today = history_corp_action.model_copy(update={"ex_rights_date": history[-1].timestamp})
+    meeting = current.model_copy(update={"action_type": utils.AGM, "amount": None})
+    foreign = current.model_copy(update={"symbol": "QNS"})
+    no_quote = current.model_copy(update={"ex_rights_date": history[2].timestamp + timedelta(days=1)})
+    actions = [old, current, today, meeting, foreign, no_quote]
+    history_lookup.return_value = history
+    corp_actions_lookup.return_value = actions
+
+    narrow = asyncio.run(stocks.get_history(" hose:fpt ", 5))
+    wide = asyncio.run(stocks.get_history("FPT.VN", 60))
+
+    assert len(narrow) == 2
+    assert narrow[0].corp_actions == (current,)
+    assert narrow[0].price_adjustment == 11_000.0
+    assert narrow[1].corp_actions == ()
+    assert wide[0].corp_actions == (old,)
+    assert wide[0].price_adjustment is None
+    assert wide[2].corp_actions == (current,)
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") == actions
+    corp_actions_lookup.assert_awaited_once_with("FPT")
+
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = history_now + timedelta(days=1)
+    monkeypatch.setattr(stocks, "datetime", clock)
+
+    rolled = asyncio.run(stocks.get_history("FPT", 5))
+
+    assert len(rolled) == 2
+    assert rolled[0].corp_actions == ()
+    assert rolled[-1].corp_actions == (today,)
+    assert rolled[-1].price_adjustment == 11_000.0
+    corp_actions_lookup.assert_awaited_once()
+    history_lookup.assert_awaited_once()
+
+
+def test_get_history_refreshes_action_data_after_seven_days_without_renewing_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(_cache, "monotonic", clock)
+    updated = history_corp_action.model_copy(update={"amount": 2000.0})
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.side_effect = [[history_corp_action], [updated]]
+
+    assert asyncio.run(stocks.get_history("FPT", 5))[0].price_adjustment == 11_000.0
+    clock.return_value = 100.0 + 604800 - 1
+    assert asyncio.run(stocks.get_history("FPT.VN", 5))[0].price_adjustment == 11_000.0
+    corp_actions_lookup.assert_awaited_once()
+    clock.return_value = 100.0 + 604800
+    assert asyncio.run(stocks.get_history("HOSE:FPT", 5))[0].price_adjustment == 10_000.0
+    assert corp_actions_lookup.await_count == 2
+    assert history_lookup.await_count == 2
+
+
+def test_get_history_caches_empty_action_histories(
+    history_lookup: AsyncMock,
+    history: list[StockQuote],
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    history_lookup.return_value = history
+
+    assert asyncio.run(stocks.get_history("FPT", 5)) == history[2:4]
+    assert asyncio.run(stocks.get_history("FPT.VN", 60)) == history[:4]
+
+    corp_actions_lookup.assert_awaited_once_with("FPT")
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") == []
+
+
+def test_get_history_logs_and_retries_action_lookup_errors_without_refetching_quotes(
+    adjustment_history: list[StockQuote],
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = RuntimeError("Corporate-action lookup failed")
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.side_effect = [error, []]
+
+    assert asyncio.run(stocks.get_history("FPT", 5)) is None
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") is None
+    assert asyncio.run(stocks.get_history("FPT.VN", 5)) == adjustment_history[1:]
+
+    history_lookup.assert_awaited_once()
+    assert corp_actions_lookup.await_count == 2
+    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
+    assert record.exc_info is not None and record.exc_info[1] is error
+    assert "FPT" in record.getMessage()
+    assert "RuntimeError: Corporate-action lookup failed" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"amount": None}, "missing an amount"),
+        ({"action_type": utils.BONUS_SHARES, "amount": None}, "missing a share ratio"),
+        ({"action_type": utils.ISSUE_SHARES, "amount": None, "ratio": 0.25}, "missing an issuance price"),
+        ({"action_type": utils.STOCK_DIVIDEND, "amount": None, "ratio": -1.0}, "invalid share ratio"),
+        ({"action_type": utils.ISSUE_SHARES, "amount": 1e308, "ratio": 1e308}, "finite"),
+    ],
+)
+def test_get_history_rejects_unusable_action_adjustments_without_caching_them(
+    updates: dict[str, object],
+    message: str,
+    adjustment_history: list[StockQuote],
+    history_corp_action: CorpAction,
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+) -> None:
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.return_value = [history_corp_action.model_copy(update=updates)]
+
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(stocks.get_history("FPT", 5, raise_on_error=False))
+
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") is None
+    assert _cache.get("STOCK-HISTORY", "FPT") == adjustment_history
+
+
+def test_get_history_propagates_action_cancellation_without_logging(
+    adjustment_history: list[StockQuote],
+    history_lookup: AsyncMock,
+    corp_actions_lookup: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = asyncio.CancelledError()
+    history_lookup.return_value = adjustment_history
+    corp_actions_lookup.side_effect = error
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(stocks.get_history("FPT", 5))
+
+    assert raised.value is error
+    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") is None
+    assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
