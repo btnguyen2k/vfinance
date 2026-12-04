@@ -1,3 +1,12 @@
 # This file has been cleaned up post-releasing version 0.2.0.
 # Generate its content quickly using the following command:
 #   git log origin..HEAD | grep "^\s" > .semrelease/this_release
+#!VERSION=0.3.0
+- feat(events): add upcoming corporate action lookup
+- patch(events): include subscription prices for share issuances
+- feat(stocks): add corporate actions and price adjustments to history
+- feat(indices): add API to return supported sector slugs and names
+- build(deps): make CloudScraper and Playwright optional
+- feat(indices): add index quote lookup
+- feat(indices): add daily index history lookup
+- feat(sectors): add sector snapshot lookups

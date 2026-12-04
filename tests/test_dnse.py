@@ -1005,6 +1005,165 @@ def test_get_quote_propagates_listing_lookup_failures(quote_transport: AsyncMock
     quote_transport.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("index", "symbol", "exchange"),
+    [
+        (" vn30 ", "VN30", "HOSE"),
+        ("vN100", "VN100", "HOSE"),
+        (" vnindex\n", "VNINDEX", "HOSE"),
+        ("hnx", "HNX", "HNX"),
+        (" HnX30 ", "HNX30", "HNX"),
+        (" upcom ", "UPCOM", "UPCOM"),
+    ],
+)
+def test_get_index_quote_aggregates_points_without_a_listing_lookup(
+    index: str,
+    symbol: str,
+    exchange: str,
+    quote_now: datetime,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    end = int(quote_now.timestamp())
+    start = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    quote_payload.update(
+        {
+            "t": [end - 180, end - 120, end - 60],
+            "o": [1750.0, 1755.5, 1753.0],
+            "h": [1753.0, 1760.75, 1757.0],
+            "l": [1749.0, 1745.25, 1752.5],
+            "c": [1752.0, 1753.0, 1756.25],
+            "v": [100, 200.0, 300],
+        }
+    )
+    quote_transport.return_value = HttpResponse(status=200, content=json.dumps(quote_payload))
+
+    result = asyncio.run(_dnse.get_index_quote(index))
+
+    assert result == StockQuote(
+        timestamp=datetime.fromtimestamp(end - 60, tz=_dnse._MARKET_TIMEZONE),
+        exchange=exchange,
+        symbol=symbol,
+        market_price=1756.25,
+        open=1750.0,
+        high=1760.75,
+        low=1745.25,
+        close=1756.25,
+        volume=600,
+    )
+    quote_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol={symbol}&resolution=1&from={start}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", [None, True, 123, ["VN30"], {}, "", "HOSE", "HNXINDEX", "VN30.VN", "HOSE:VN30"])
+def test_get_index_quote_returns_none_for_invalid_input_without_fetching(
+    index: object, quote_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_index_quote(index)) is None  # type: ignore[arg-type]
+    quote_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("days_back", [3, 14, 15])
+def test_get_index_quote_searches_back_with_point_prices_and_bounded_ranges(
+    days_back: int,
+    quote_now: datetime,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    today = quote_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    history_start = today - timedelta(days=days_back)
+    history_end = history_start + timedelta(hours=15)
+    quote_transport.side_effect = [
+        HttpResponse(
+            status=200,
+            content=json.dumps(
+                {
+                    **{field: [] for field in ("t", "o", "h", "l", "c", "v")},
+                    "nextTime": int(history_end.timestamp()),
+                }
+            ),
+        ),
+        HttpResponse(
+            status=200,
+            content=json.dumps(
+                {**quote_payload, "t": [int(history_end.timestamp()) - 120, int(history_end.timestamp()) - 60]}
+            ),
+        ),
+    ]
+
+    result = asyncio.run(_dnse.get_index_quote("HNX30"))
+
+    prefix = "https://api.dnse.com.vn/chart-api/v2/ohlcs/index?symbol=HNX30&resolution=1"
+    assert quote_transport.await_args_list[0] == call(
+        f"{prefix}&from={int(today.timestamp())}&to={int(quote_now.timestamp())}"
+    )
+    if days_back <= 14:
+        assert result is not None
+        assert result.timestamp == history_end - timedelta(minutes=1)
+        assert result.exchange == "HNX"
+        assert result.close == result.market_price == 44.7
+        assert quote_transport.await_args_list[1] == call(
+            f"{prefix}&from={int(history_start.timestamp())}&to={int(history_end.timestamp())}"
+        )
+        assert quote_transport.await_count == 2
+    else:
+        assert result is None
+        quote_transport.assert_awaited_once()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("close", [None, 0.0])
+def test_get_index_quote_preserves_null_and_zero_close_without_price_conversion(
+    close: float | None,
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    quote_payload["c"] = [44.3, close]
+    quote_transport.return_value = HttpResponse(status=200, content=json.dumps(quote_payload))
+
+    result = asyncio.run(_dnse.get_index_quote("UPCOM"))
+
+    assert result is not None
+    assert result.close == close
+    assert result.market_price == (44.6 if close is None else 0.0)
+    assert result.open == 44.0
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("field", "values"), [("h", [44.4, float("inf")]), ("v", [123, 1.5])])
+def test_get_index_quote_rejects_nonfinite_points_and_fractional_volume(
+    field: str,
+    values: list[float],
+    quote_payload: dict[str, object],
+    quote_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    quote_payload[field] = values
+    quote_transport.return_value = HttpResponse(status=200, content=json.dumps(quote_payload))
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_index_quote("VN30"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [URLError("Connection failed"), asyncio.CancelledError()])
+def test_get_index_quote_propagates_transport_errors_and_cancellation(
+    error: BaseException, quote_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    quote_transport.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_index_quote("VN30"))
+    assert raised.value is error
+    quote_profile.assert_not_awaited()
+
+
 @pytest.fixture
 def history_payload(quote_now: datetime) -> dict[str, object]:
     end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
@@ -1271,6 +1430,193 @@ def test_get_history_propagates_listing_lookup_failures(history_transport: Async
 
 
 @pytest.mark.parametrize(
+    ("index", "symbol", "exchange"),
+    [
+        (" vn30 ", "VN30", "HOSE"),
+        ("vN100", "VN100", "HOSE"),
+        (" vnindex\n", "VNINDEX", "HOSE"),
+        ("hnx", "HNX", "HNX"),
+        (" HnX30 ", "HNX30", "HNX"),
+        (" upcom ", "UPCOM", "UPCOM"),
+    ],
+)
+def test_get_index_history_preserves_daily_points_and_response_order(
+    index: str,
+    symbol: str,
+    exchange: str,
+    quote_now: datetime,
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    history_payload["t"] = [end - 86400, end - 2 * 86400]
+    history_transport.return_value = HttpResponse(status=200, content=json.dumps(history_payload))
+
+    result = asyncio.run(_dnse.get_index_history(index))
+
+    assert result == [
+        StockQuote(
+            timestamp=datetime.fromtimestamp(end - 86400, tz=_dnse._MARKET_TIMEZONE),
+            exchange=exchange,
+            symbol=symbol,
+            market_price=44.7,
+            open=44.0,
+            high=44.9,
+            low=43.9,
+            close=44.7,
+            volume=123,
+        ),
+        StockQuote(
+            timestamp=datetime.fromtimestamp(end - 2 * 86400, tz=_dnse._MARKET_TIMEZONE),
+            exchange=exchange,
+            symbol=symbol,
+            market_price=45.6,
+            open=45.0,
+            high=46.0,
+            low=44.9,
+            close=45.6,
+            volume=456,
+        ),
+    ]
+    history_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index"
+        f"?symbol={symbol}&resolution=1D&from={end - 30 * 86400}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("index", [None, True, 123, ["VN30"], {}, "", "HOSE", "HNXINDEX", "VN30.VN", "HOSE:VN30"])
+def test_get_index_history_returns_none_for_invalid_indices_before_validating_days(
+    index: object, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    assert asyncio.run(_dnse.get_index_history(index, True)) is None  # type: ignore[arg-type]
+    history_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("num_days", [None, True, False, 30.0, "30"])
+def test_get_index_history_rejects_non_integer_days_before_fetching(
+    num_days: object, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    with pytest.raises(TypeError, match="num_days must be an integer"):
+        asyncio.run(_dnse.get_index_history("VN30", num_days))  # type: ignore[arg-type]
+    history_transport.assert_not_awaited()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("num_days", "expected_days"), [(0, 30), (-7, 30), (1, 1), (7, 7)])
+def test_get_index_history_uses_the_requested_midnight_bounded_window(
+    num_days: int,
+    expected_days: int,
+    quote_now: datetime,
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=200,
+        content=json.dumps({field: [] for field in ("t", "o", "h", "l", "c", "v")}),
+    )
+    end = int(quote_now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+    assert asyncio.run(_dnse.get_index_history("VN30", num_days)) == []
+    history_transport.assert_awaited_once_with(
+        f"https://api.dnse.com.vn/chart-api/v2/ohlcs/index"
+        f"?symbol=VN30&resolution=1D&from={end - expected_days * 86400}&to={end}"
+    )
+    quote_profile.assert_not_awaited()
+
+
+def test_get_index_history_preserves_null_and_zero_close_in_points(
+    history_payload: dict[str, object], history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    history_payload["c"] = [None, 0.0]
+    history_transport.return_value = HttpResponse(status=200, content=json.dumps(history_payload))
+
+    result = asyncio.run(_dnse.get_index_history("UPCOM"))
+
+    assert result is not None
+    assert [quote.close for quote in result] == [None, 0.0]
+    assert [quote.market_price for quote in result] == [44.0, 0.0]
+    assert [quote.open for quote in result] == [44.0, 45.0]
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [
+        (404, "Not found"),
+        (200, []),
+        (503, {"message": "Service unavailable"}),
+        (200, {field: None for field in ("t", "o", "h", "l", "c", "v")}),
+        (200, {field: [] for field in ("t", "o", "h", "l", "c")}),
+    ],
+)
+def test_get_index_history_returns_none_for_unavailable_history(
+    status: int, payload: object, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=status, content=payload if isinstance(payload, str) else json.dumps(payload)
+    )
+
+    assert asyncio.run(_dnse.get_index_history("VN30")) is None
+    history_transport.assert_awaited_once()
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("v", [123]), ("h", None), ("t", [1, 1e300]), ("l", [43.9, float("inf")]), ("v", [123, 1.5])],
+)
+def test_get_index_history_rejects_malformed_daily_bars(
+    field: str,
+    value: object,
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_payload[field] = value
+    history_transport.return_value = HttpResponse(status=200, content=json.dumps(history_payload))
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_index_history("VN30"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "error_type"),
+    [(503, "Failure", RuntimeError), (200, "{invalid", json.JSONDecodeError), (503, None, RuntimeError)],
+)
+def test_get_index_history_propagates_http_and_json_errors(
+    status: int,
+    content: str | None,
+    error_type: type[Exception],
+    history_payload: dict[str, object],
+    history_transport: AsyncMock,
+    quote_profile: AsyncMock,
+) -> None:
+    history_transport.return_value = HttpResponse(
+        status=status, content=json.dumps(history_payload) if content is None else content
+    )
+
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_index_history("VN30"))
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [URLError("Connection failed"), TimeoutError("Timed out"), asyncio.CancelledError()])
+def test_get_index_history_propagates_transport_errors_and_cancellation(
+    error: BaseException, history_transport: AsyncMock, quote_profile: AsyncMock
+) -> None:
+    history_transport.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_index_history("VN30"))
+    assert raised.value is error
+    quote_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     ("index_code", "query_code"),
     [
         (" vn30 ", "VN30"),
@@ -1437,3 +1783,920 @@ def test_get_sector_members_propagates_cancellation(
     with pytest.raises(asyncio.CancelledError) as raised:
         asyncio.run(_dnse.get_sector_members("ngan-hang"))
     assert raised.value is error
+
+
+@pytest.fixture
+def corp_action_entry() -> dict[str, object]:
+    return {
+        "eventId": 1,
+        "symbol": "fpt",
+        "name": "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+        "eventType": 2,
+        "title": ("Tr\u1ea3 c\u1ed5 t\u1ee9c \u0111\u1ee3t 1 n\u0103m 2026 b\u1eb1ng ti\u1ec1n 1000 \u0111\u1ed3ng/CP"),
+        "url": "https://example.test/events/1",
+        "exRightsDate": "2026-12-02T00:00:00+07:00",
+        "recordDate": "2026-12-03T00:00:00+07:00",
+        "actionDate": "2026-12-17T00:00:00+07:00",
+    }
+
+
+@pytest.fixture
+def corp_action_transport(
+    transport: AsyncMock, corp_action_entry: dict[str, object], batch_sleep: AsyncMock
+) -> AsyncMock:
+    pages = iter(([corp_action_entry], []))
+    transport.side_effect = lambda _: HttpResponse(status=200, content=json.dumps({"corporateActions": next(pages)}))
+    return transport
+
+
+@pytest.fixture
+def corp_action_profiles(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    lookup = AsyncMock(
+        return_value={
+            "FPT": SymbolInfo(exchange="HOSE", symbol="FPT", name="FPT", overview=""),
+            "SHS": SymbolInfo(exchange="HNX", symbol="SHS", name="SHS", overview=""),
+        }
+    )
+    monkeypatch.setattr(_dnse, "get_info_multi", lookup)
+    return lookup
+
+
+def test_get_upcoming_corp_actions_paginates_and_deduplicates_by_event_id(
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second = {**corp_action_entry, "eventId": 2, "symbol": " SHS "}
+    third = {**corp_action_entry, "eventId": 3}
+    corp_action_transport.side_effect = [
+        HttpResponse(status=200, content=json.dumps({"corporateActions": page, "total": 1, "pageSize": 100}))
+        for page in ([corp_action_entry, second], [corp_action_entry, third], [])
+    ]
+    uniform = Mock(side_effect=[0.3, 0.4])
+    monkeypatch.setattr(random, "uniform", uniform)
+    events = Mock()
+    events.attach_mock(corp_action_transport, "fetch")
+    events.attach_mock(uniform, "uniform")
+    events.attach_mock(batch_sleep, "sleep")
+    events.attach_mock(corp_action_profiles, "profiles")
+
+    actions = asyncio.run(_dnse.get_upcoming_corp_actions())
+
+    assert [action.symbol for action in actions] == ["FPT", "SHS", "FPT"]
+    assert [action.exchange for action in actions] == ["HOSE", "HNX", "HOSE"]
+    assert actions[0].ex_rights_date == datetime(2026, 12, 2, tzinfo=_dnse._MARKET_TIMEZONE)
+    assert actions[0].record_date == datetime(2026, 12, 3, tzinfo=_dnse._MARKET_TIMEZONE)
+    assert actions[0].action_date == datetime(2026, 12, 17, tzinfo=_dnse._MARKET_TIMEZONE)
+    assert actions[0].title == corp_action_entry["title"]
+    assert actions[0].url == corp_action_entry["url"]
+    corp_action_profiles.assert_awaited_once_with(["FPT", "SHS"], delay_seconds_between_batch=0.5)
+    urls = [
+        f"https://api-bo.dnse.com.vn/senses-api/corporate-actions?page={page}&page_size=100" for page in range(1, 4)
+    ]
+    assert events.mock_calls == [
+        call.fetch(urls[0]),
+        call.uniform(0.25, 0.5),
+        call.sleep(0.3),
+        call.fetch(urls[1]),
+        call.uniform(0.25, 0.5),
+        call.sleep(0.4),
+        call.fetch(urls[2]),
+        call.profiles(["FPT", "SHS"], delay_seconds_between_batch=0.5),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_delay"),
+    [
+        ({}, 0.5),
+        ({"delay_seconds_between_batch": 2}, 2),
+        ({"delay_seconds_between_batch": 0.75, "unused": True}, 0.75),
+        ({"delay_seconds_between_batch": 0.1}, 0.1),
+        ({"delay_seconds_between_batch": None}, 0.5),
+        ({"delay_seconds_between_batch": "1"}, 0.5),
+        ({"delay_seconds_between_batch": False}, 0.5),
+        ({"delay_seconds_between_batch": True}, 0.5),
+        ({"delay_seconds_between_batch": 0}, 0.5),
+        ({"delay_seconds_between_batch": -1}, 0.5),
+        ({"delay_seconds_between_batch": float("nan")}, 0.5),
+        ({"delay_seconds_between_batch": float("inf")}, 0.5),
+    ],
+)
+def test_get_upcoming_corp_actions_uses_validated_batch_delay(
+    kwargs: dict[str, object],
+    expected_delay: int | float,
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jitter = (0.25 + expected_delay) / 2
+    uniform = Mock(return_value=jitter)
+    monkeypatch.setattr(random, "uniform", uniform)
+
+    asyncio.run(_dnse.get_upcoming_corp_actions(**kwargs))
+
+    uniform.assert_called_once_with(0.25, expected_delay)
+    batch_sleep.assert_awaited_once_with(jitter)
+    corp_action_profiles.assert_awaited_once_with(["FPT"], delay_seconds_between_batch=expected_delay)
+
+
+def test_get_upcoming_corp_actions_propagates_cancellation_during_batch_delay(
+    corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock, batch_sleep: AsyncMock
+) -> None:
+    error = asyncio.CancelledError()
+    batch_sleep.side_effect = error
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+
+    assert raised.value is error
+    corp_action_transport.assert_awaited_once()
+    batch_sleep.assert_awaited_once()
+    corp_action_profiles.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "action_type", "amount", "ratio"),
+    [
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            ("Tr\u1ea3 c\u1ed5 t\u1ee9c \u0111\u1ee3t 1 n\u0103m 2026 b\u1eb1ng ti\u1ec1n 1000 \u0111\u1ed3ng/CP"),
+            "DIVIDEND",
+            1000.0,
+            None,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n 1.234,5 \u0111\u1ed3ng/CP",
+            "DIVIDEND",
+            1234.5,
+            None,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:12",
+            "BONUS_SHARES",
+            None,
+            0.12,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ec9 l\u1ec7 100:12,5",
+            "BONUS_SHARES",
+            None,
+            0.125,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:33.33333333",
+            "BONUS_SHARES",
+            None,
+            0.3333333333,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 1.000:12,5",
+            "BONUS_SHARES",
+            None,
+            0.0125,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 15.5%",
+            "BONUS_SHARES",
+            None,
+            0.155,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu",
+            ("Tr\u1ea3 c\u1ed5 t\u1ee9c n\u0103m 2025 b\u1eb1ng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:10"),
+            "STOCK_DIVIDEND",
+            None,
+            0.1,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu",
+            ("Tr\u1ea3 c\u1ed5 t\u1ee9c n\u0103m 2023 b\u1eb1ng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:17,9636"),
+            "STOCK_DIVIDEND",
+            None,
+            0.179636,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 20%",
+            "BONUS_SHARES",
+            None,
+            0.2,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 15%",
+            "STOCK_DIVIDEND",
+            None,
+            0.15,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ec9 l\u1ec7 12,5 %",
+            "BONUS_SHARES",
+            None,
+            0.125,
+        ),
+        (
+            "H\u1ecdp \u0110HC\u0110 Th\u01b0\u1eddng ni\u00ean",
+            "Annual shareholder meeting",
+            "AGM",
+            None,
+            None,
+        ),
+        (
+            "H\u1ecdp \u0110HC\u0110 b\u1ea5t th\u01b0\u1eddng",
+            "H\u1ecdp \u0110HC\u0110 b\u1ea5t th\u01b0\u1eddng n\u0103m 2026",
+            "EGM",
+            None,
+            None,
+        ),
+        (
+            "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean",
+            "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean n\u0103m 2026",
+            "AGM",
+            None,
+            None,
+        ),
+        (
+            "Ph\u00e1t h\u00e0nh th\u00eam",
+            (
+                "Th\u1ef1c hi\u1ec7n quy\u1ec1n mua c\u1ed5 phi\u1ebfu ph\u00e1t h\u00e0nh th\u00eam "
+                "t\u1ef7 l\u1ec7 100:67,23 gi\u00e1 10000 \u0111\u1ed3ng/CP"
+            ),
+            "ISSUE_SHARES",
+            10000.0,
+            0.6723,
+        ),
+        (
+            "L\u1ea5y \u00fd ki\u1ebfn c\u1ed5 \u0111\u00f4ng b\u1eb1ng v\u0103n b\u1ea3n",
+            "L\u1ea5y \u00fd ki\u1ebfn c\u1ed5 \u0111\u00f4ng b\u1eb1ng v\u0103n b\u1ea3n",
+            "OTHER",
+            None,
+            None,
+        ),
+    ],
+)
+def test_get_upcoming_corp_actions_parses_categories_and_financial_details(
+    name: str,
+    title: str,
+    action_type: str,
+    amount: float | None,
+    ratio: float | None,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+) -> None:
+    corp_action_entry.update(name=name, title=title)
+
+    (action,) = asyncio.run(_dnse.get_upcoming_corp_actions())
+
+    assert action.action_type == action_type
+    assert action.amount == (pytest.approx(amount) if amount is not None else None)
+    assert action.ratio == (pytest.approx(ratio) if ratio is not None else None)
+    assert action.title == title
+
+
+@pytest.mark.parametrize(
+    ("price", "amount"),
+    [("10000", 10000.0), ("10.000", 10000.0), ("13,500", 13500.0), ("12.345,5", 12345.5)],
+)
+def test_get_upcoming_corp_actions_parses_issuance_prices(
+    price: str,
+    amount: float,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+) -> None:
+    corp_action_entry.update(
+        name="Ph\u00e1t h\u00e0nh th\u00eam",
+        title=(
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c 1000 \u0111\u1ed3ng/CP v\u00e0 th\u1ef1c hi\u1ec7n "
+            "quy\u1ec1n mua c\u1ed5 phi\u1ebfu ph\u00e1t h\u00e0nh th\u00eam t\u1ef7 l\u1ec7 100:50 "
+            f"gi\u00e1 {price} \u0111\u1ed3ng/CP"
+        ),
+    )
+
+    (action,) = asyncio.run(_dnse.get_upcoming_corp_actions())
+
+    assert action.amount == pytest.approx(amount)
+    assert action.ratio == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "price_details",
+    [
+        "",
+        "gi\u00e1 -10000 \u0111\u1ed3ng/CP",
+        "gi\u00e1 1,23,4 \u0111\u1ed3ng/CP",
+        f"gi\u00e1 {'9' * 400} \u0111\u1ed3ng/CP",
+    ],
+)
+def test_get_upcoming_corp_actions_rejects_missing_or_invalid_issuance_prices(
+    price_details: str,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+) -> None:
+    corp_action_entry.update(
+        name="Ph\u00e1t h\u00e0nh th\u00eam",
+        title=f"Th\u1ef1c hi\u1ec7n quy\u1ec1n mua t\u1ef7 l\u1ec7 100:50 {price_details}",
+    )
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+
+
+@pytest.mark.parametrize("fields", [{}, {"actionDate": ""}, {"actionDate": None}])
+def test_get_upcoming_corp_actions_preserves_unavailable_action_dates(
+    fields: dict[str, object],
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+) -> None:
+    corp_action_entry.pop("actionDate")
+    corp_action_entry.update(fields)
+
+    (action,) = asyncio.run(_dnse.get_upcoming_corp_actions())
+
+    assert action.action_date is None
+    assert action.action_date_str is None
+
+
+def test_get_upcoming_corp_actions_preserves_empty_announcement_urls(
+    corp_action_entry: dict[str, object], corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock
+) -> None:
+    corp_action_entry["url"] = ""
+
+    (action,) = asyncio.run(_dnse.get_upcoming_corp_actions())
+
+    assert action.url == ""
+    assert action.amount == 1000.0
+
+
+def test_get_upcoming_corp_actions_returns_empty_without_profile_requests(
+    corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock, batch_sleep: AsyncMock
+) -> None:
+    corp_action_transport.side_effect = None
+    corp_action_transport.return_value = HttpResponse(status=200, content='{"corporateActions":[]}')
+
+    assert asyncio.run(_dnse.get_upcoming_corp_actions()) == []
+    corp_action_transport.assert_awaited_once()
+    corp_action_profiles.assert_not_awaited()
+    batch_sleep.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "error_type"),
+    [(404, "Not found", RuntimeError), (503, "Unavailable", RuntimeError), (200, "{invalid", json.JSONDecodeError)],
+)
+def test_get_upcoming_corp_actions_propagates_http_and_json_errors(
+    status: int,
+    content: str,
+    error_type: type[Exception],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+    batch_sleep: AsyncMock,
+) -> None:
+    corp_action_transport.side_effect = None
+    corp_action_transport.return_value = HttpResponse(status=status, content=content)
+
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+    corp_action_profiles.assert_not_awaited()
+    batch_sleep.assert_not_awaited()
+
+
+@pytest.mark.parametrize("payload", [[], {}, {"corporateActions": None}, {"corporateActions": [None]}])
+def test_get_upcoming_corp_actions_rejects_invalid_response_shapes(
+    payload: object, corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock
+) -> None:
+    corp_action_transport.side_effect = None
+    corp_action_transport.return_value = HttpResponse(status=200, content=json.dumps(payload))
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+    corp_action_profiles.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("eventId", True),
+        ("symbol", None),
+        ("name", None),
+        ("title", 1000),
+        ("url", None),
+        ("exRightsDate", "not-a-date"),
+        ("recordDate", None),
+        ("actionDate", 20261217),
+    ],
+)
+def test_get_upcoming_corp_actions_rejects_invalid_fields(
+    field: str,
+    value: object,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+) -> None:
+    corp_action_entry[field] = value
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+
+
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [
+        ("Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t", "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n"),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n -1000 \u0111\u1ed3ng/CP",
+        ),
+        ("Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu", "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 0:12"),
+        ("Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu", "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:12,3,4"),
+    ],
+)
+def test_get_upcoming_corp_actions_rejects_unparseable_financial_details(
+    name: str,
+    title: str,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_action_profiles: AsyncMock,
+) -> None:
+    corp_action_entry.update(name=name, title=title)
+
+    with pytest.raises(ValueError):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+
+
+def test_get_upcoming_corp_actions_rejects_repeated_pages(
+    corp_action_entry: dict[str, object], corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock
+) -> None:
+    response = HttpResponse(status=200, content=json.dumps({"corporateActions": [corp_action_entry]}))
+    corp_action_transport.side_effect = [response, response]
+
+    with pytest.raises(RuntimeError, match="no new event IDs"):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+    assert corp_action_transport.await_count == 2
+    corp_action_profiles.assert_not_awaited()
+
+
+def test_get_upcoming_corp_actions_does_not_return_partial_results_after_page_failure(
+    corp_action_entry: dict[str, object], corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock
+) -> None:
+    corp_action_transport.side_effect = [
+        HttpResponse(status=200, content=json.dumps({"corporateActions": [corp_action_entry]})),
+        HttpResponse(status=503, content="Unavailable"),
+    ]
+
+    with pytest.raises(RuntimeError, match="503"):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+    corp_action_profiles.assert_not_awaited()
+
+
+def test_get_upcoming_corp_actions_rejects_unavailable_listing_profiles(
+    corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock
+) -> None:
+    corp_action_profiles.return_value = {}
+
+    with pytest.raises(RuntimeError, match="listing profiles unavailable for FPT"):
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+
+
+@pytest.mark.parametrize("source", ["transport", "profiles"])
+@pytest.mark.parametrize("error", [URLError("Connection failed"), asyncio.CancelledError()])
+def test_get_upcoming_corp_actions_propagates_lookup_failures_and_cancellation(
+    source: str, error: BaseException, corp_action_transport: AsyncMock, corp_action_profiles: AsyncMock
+) -> None:
+    failing_lookup = corp_action_transport if source == "transport" else corp_action_profiles
+    failing_lookup.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_upcoming_corp_actions())
+    assert raised.value is error
+
+
+@pytest.fixture
+def corp_actions_history_profile(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    lookup = AsyncMock(return_value=SymbolInfo(exchange="HOSE", symbol="FPT", name="FPT", overview=""))
+    monkeypatch.setattr(_dnse, "get_info", lookup)
+    return lookup
+
+
+@pytest.mark.parametrize("ticker", ["fpt", " HOSE:Fpt ", "FPT.vn"])
+def test_get_corp_actions_history_paginates_filters_and_sorts(
+    ticker: str,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bonus = {
+        **corp_action_entry,
+        "eventId": 2,
+        "symbol": " HOSE:FPT ",
+        "name": " th\u01b0\u1edfng c\u1ed5 phi\u1ebfu ",
+        "title": "Historical bonus announcement",
+        "titleEvent": "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 20%",
+        "exRightsDate": "2007-03-06T00:00:00+07:00",
+    }
+    stock_dividend = {
+        **corp_action_entry,
+        "eventId": 3,
+        "name": "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu",
+        "title": "Combined announcement",
+        "note": "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu, t\u1ef7 l\u1ec7 100:5",
+        "exRightsDate": bonus["exRightsDate"],
+    }
+    issuance = {
+        **corp_action_entry,
+        "eventId": 4,
+        "name": "Ph\u00e1t h\u00e0nh th\u00eam",
+        "title": "Combined announcement",
+        "titleEvent": "Th\u1ef1c hi\u1ec7n quy\u1ec1n mua, t\u1ef7 l\u1ec7 2:1, gi\u00e1 13500 \u0111\u1ed3ng/CP",
+        "exRightsDate": "2006-11-30T00:00:00+07:00",
+    }
+    other_symbol = {"eventId": 5, "symbol": "SHS"}
+    meeting = {"eventId": 6, "symbol": "FPT", "name": "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean"}
+    distinct_same_date = {**corp_action_entry, "eventId": 7}
+    pages = (
+        [corp_action_entry, other_symbol, meeting],
+        [corp_action_entry, bonus, stock_dividend, issuance, distinct_same_date],
+        [],
+    )
+    corp_action_transport.side_effect = [
+        HttpResponse(status=200, content=json.dumps({"corporateActions": page, "total": 1})) for page in pages
+    ]
+    uniform = Mock(side_effect=[0.3, 0.4])
+    monkeypatch.setattr(random, "uniform", uniform)
+    events = Mock()
+    events.attach_mock(corp_action_transport, "fetch")
+    events.attach_mock(uniform, "uniform")
+    events.attach_mock(batch_sleep, "sleep")
+    events.attach_mock(corp_actions_history_profile, "profile")
+
+    actions = asyncio.run(
+        _dnse.get_corp_actions_history(
+            ticker,
+            filter_action_types=["DIVIDEND", "BONUS_SHARES", "STOCK_DIVIDEND", "ISSUE_SHARES"],
+            delay_seconds_between_batch=1.5,
+            unused=True,
+        )
+    )
+
+    assert [action.action_type for action in actions] == [
+        "ISSUE_SHARES",
+        "BONUS_SHARES",
+        "STOCK_DIVIDEND",
+        "DIVIDEND",
+        "DIVIDEND",
+    ]
+    assert [action.symbol for action in actions] == ["FPT"] * 5
+    assert [action.exchange for action in actions] == ["HOSE"] * 5
+    assert [action.ex_rights_date.isoformat() for action in actions] == [
+        "2006-11-30T00:00:00+07:00",
+        "2007-03-06T00:00:00+07:00",
+        "2007-03-06T00:00:00+07:00",
+        "2026-12-02T00:00:00+07:00",
+        "2026-12-02T00:00:00+07:00",
+    ]
+    assert [action.amount for action in actions] == [13500.0, None, None, 1000.0, 1000.0]
+    assert [action.ratio for action in actions[:3]] == pytest.approx([0.5, 0.2, 0.05])
+    assert actions[1].title == bonus["title"]
+    urls = [
+        f"https://api-bo.dnse.com.vn/senses-api/corporate-actions/history?symbol=FPT&page={page}&page_size=100"
+        for page in range(1, 4)
+    ]
+    assert events.mock_calls == [
+        call.fetch(urls[0]),
+        call.uniform(0.25, 1.5),
+        call.sleep(0.3),
+        call.fetch(urls[1]),
+        call.uniform(0.25, 1.5),
+        call.sleep(0.4),
+        call.fetch(urls[2]),
+        call.profile("FPT"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_delay"),
+    [
+        ({}, 0.5),
+        ({"delay_seconds_between_batch": 2}, 2),
+        ({"delay_seconds_between_batch": 0.1}, 0.1),
+        ({"delay_seconds_between_batch": False}, 0.5),
+        ({"delay_seconds_between_batch": float("nan")}, 0.5),
+    ],
+)
+def test_get_corp_actions_history_uses_validated_batch_delay(
+    kwargs: dict[str, object],
+    expected_delay: int | float,
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+    batch_sleep: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jitter = (0.25 + expected_delay) / 2
+    uniform = Mock(return_value=jitter)
+    monkeypatch.setattr(random, "uniform", uniform)
+
+    asyncio.run(_dnse.get_corp_actions_history("FPT", **kwargs))
+
+    uniform.assert_called_once_with(0.25, expected_delay)
+    batch_sleep.assert_awaited_once_with(jitter)
+    corp_actions_history_profile.assert_awaited_once_with("FPT")
+
+
+@pytest.mark.parametrize("kind", ["empty", "other_symbol", "meeting"])
+def test_get_corp_actions_history_returns_empty_without_profile_lookup(
+    kind: str,
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+    batch_sleep: AsyncMock,
+) -> None:
+    entries = {
+        "empty": [],
+        "other_symbol": [{"eventId": 1, "symbol": "SHS"}],
+        "meeting": [{"eventId": 1, "symbol": "FPT", "name": "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean"}],
+    }[kind]
+    corp_action_transport.side_effect = [
+        HttpResponse(status=200, content=json.dumps({"corporateActions": page})) for page in (entries, [])
+    ]
+
+    assert asyncio.run(_dnse.get_corp_actions_history("FPT", filter_action_types=["DIVIDEND"])) == []
+    assert corp_action_transport.await_count == (2 if entries else 1)
+    assert batch_sleep.await_count == (1 if entries else 0)
+    corp_actions_history_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("ticker", "error_type"),
+    [(None, TypeError), ("", ValueError), ("bad ticker", ValueError), ("HOSE:FPT.VN", ValueError)],
+)
+def test_get_corp_actions_history_rejects_invalid_tickers_before_lookup(
+    ticker: object,
+    error_type: type[Exception],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+    batch_sleep: AsyncMock,
+) -> None:
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_corp_actions_history(ticker))
+    corp_action_transport.assert_not_awaited()
+    corp_actions_history_profile.assert_not_awaited()
+    batch_sleep.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["http", "json", "repeated", "name"])
+def test_get_corp_actions_history_rejects_failures_without_partial_results(
+    failure: str,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    first = HttpResponse(status=200, content=json.dumps({"corporateActions": [corp_action_entry]}))
+    if failure == "name":
+        corp_action_entry["name"] = None
+        corp_action_transport.side_effect = [
+            HttpResponse(status=200, content=json.dumps({"corporateActions": [corp_action_entry]})),
+            HttpResponse(status=200, content='{"corporateActions":[]}'),
+        ]
+    else:
+        second = {
+            "http": HttpResponse(status=503, content="Unavailable"),
+            "json": HttpResponse(status=200, content="{invalid"),
+            "repeated": first,
+        }[failure]
+        corp_action_transport.side_effect = [first, second]
+    error_type = RuntimeError if failure in {"http", "repeated"} else ValueError
+
+    with pytest.raises(error_type):
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+    corp_actions_history_profile.assert_not_awaited()
+
+
+def test_get_corp_actions_history_rejects_unavailable_profile(
+    corp_action_transport: AsyncMock, corp_actions_history_profile: AsyncMock
+) -> None:
+    corp_actions_history_profile.return_value = None
+
+    with pytest.raises(RuntimeError, match="listing profile unavailable for FPT"):
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+
+
+@pytest.mark.parametrize("source", ["transport", "profile"])
+@pytest.mark.parametrize("error", [URLError("Connection failed"), asyncio.CancelledError()])
+def test_get_corp_actions_history_propagates_lookup_errors_and_cancellation(
+    source: str,
+    error: BaseException,
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    lookup = corp_action_transport if source == "transport" else corp_actions_history_profile
+    lookup.side_effect = error
+
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+    assert raised.value is error
+
+
+def test_get_corp_actions_history_propagates_cancellation_during_delay(
+    corp_action_transport: AsyncMock, corp_actions_history_profile: AsyncMock, batch_sleep: AsyncMock
+) -> None:
+    error = asyncio.CancelledError()
+    batch_sleep.side_effect = error
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+    assert raised.value is error
+    corp_action_transport.assert_awaited_once()
+    corp_actions_history_profile.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("name", "specific_fields", "amount", "ratio"),
+    [
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            {
+                "titleEvent": "1500 \u0111\u1ed3ng/CP",
+                "note": "2000 \u0111\u1ed3ng/CP",
+            },
+            1500.0,
+            None,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu",
+            {"titleEvent": "T\u1ef7 l\u1ec7 15%", "note": "T\u1ef7 l\u1ec7 100:50"},
+            None,
+            0.15,
+        ),
+        (
+            "Ph\u00e1t h\u00e0nh th\u00eam",
+            {"titleEvent": None, "note": "T\u1ef7 l\u1ec7 2:1, gi\u00e1 13500 \u0111\u1ed3ng/CP"},
+            13500.0,
+            0.5,
+        ),
+    ],
+)
+def test_get_corp_actions_history_prefers_action_specific_details(
+    name: str,
+    specific_fields: dict[str, object],
+    amount: float | None,
+    ratio: float | None,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    title = "Shared article: t\u1ef7 l\u1ec7 100:99, 1000 \u0111\u1ed3ng/CP"
+    corp_action_entry.update(name=name, title=title, **specific_fields)
+
+    (action,) = asyncio.run(_dnse.get_corp_actions_history("FPT"))
+
+    assert action.title == title
+    assert action.amount == (pytest.approx(amount) if amount is not None else None)
+    assert action.ratio == (pytest.approx(ratio) if ratio is not None else None)
+
+
+@pytest.mark.parametrize("field", ["titleEvent", "note"])
+def test_get_corp_actions_history_rejects_nontext_action_details(
+    field: str,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    corp_action_entry[field] = 123
+
+    with pytest.raises(ValueError, match=field):
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+
+
+def test_get_corp_actions_history_does_not_replace_an_invalid_specific_ratio(
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    corp_action_entry.update(
+        name="Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+        title="T\u1ef7 l\u1ec7 100:12",
+        titleEvent="T\u1ef7 l\u1ec7 0:12",
+    )
+
+    with pytest.raises(ValueError, match="denominator"):
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+
+
+@pytest.mark.parametrize(
+    ("name", "specific_fields"),
+    [
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            {"titleEvent": "1000", "note": "\u0111\u1ed3ng/CP"},
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            {"titleEvent": "T\u1ef7 l\u1ec7 100:", "note": "5"},
+        ),
+    ],
+)
+def test_get_corp_actions_history_does_not_combine_details_across_fields(
+    name: str,
+    specific_fields: dict[str, object],
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    corp_action_entry.update(name=name, title="Combined announcement", **specific_fields)
+
+    with pytest.raises(ValueError, match="missing"):
+        asyncio.run(_dnse.get_corp_actions_history("FPT"))
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_types"),
+    [
+        ({}, None),
+        ({"filter_action_types": None}, None),
+        ({"filter_action_types": []}, None),
+        ({"filter_action_types": "DIVIDEND"}, None),
+        ({"filter_action_types": ("DIVIDEND",)}, None),
+        ({"filter_action_types": ["DIVIDEND", 1]}, None),
+        ({"filter_action_types": [None]}, None),
+        ({"filter_action_types": ["DIVIDEND"]}, ["DIVIDEND"]),
+        ({"filter_action_types": ["AGM", "EGM"]}, ["AGM", "EGM"]),
+        (
+            {"filter_action_types": [" issue_shares ", "dividend", "ISSUE_SHARES"]},
+            ["DIVIDEND", "ISSUE_SHARES"],
+        ),
+        ({"filter_action_types": ["other", "UNKNOWN"]}, ["OTHER"]),
+        ({"filter_action_types": ["UNKNOWN"]}, []),
+        ({"filter_action_types": [""]}, []),
+    ],
+)
+def test_get_corp_actions_history_applies_optional_action_type_filter(
+    kwargs: dict[str, object],
+    expected_types: list[str] | None,
+    corp_action_entry: dict[str, object],
+    corp_action_transport: AsyncMock,
+    corp_actions_history_profile: AsyncMock,
+) -> None:
+    details = [
+        (
+            "DIVIDEND",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c 1000 \u0111\u1ed3ng/CP",
+        ),
+        (
+            "BONUS_SHARES",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "T\u1ef7 l\u1ec7 100:5",
+        ),
+        (
+            "STOCK_DIVIDEND",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng c\u1ed5 phi\u1ebfu",
+            "T\u1ef7 l\u1ec7 100:10",
+        ),
+        (
+            "ISSUE_SHARES",
+            "Ph\u00e1t h\u00e0nh th\u00eam",
+            "T\u1ef7 l\u1ec7 100:50 gi\u00e1 10000 \u0111\u1ed3ng/CP",
+        ),
+        (
+            "AGM",
+            "H\u1ecdp \u0110HC\u0110 th\u01b0\u1eddng ni\u00ean",
+            "Annual shareholder meeting",
+        ),
+        (
+            "EGM",
+            "H\u1ecdp \u0110HC\u0110 b\u1ea5t th\u01b0\u1eddng",
+            "Extraordinary shareholder meeting",
+        ),
+        ("OTHER", "Unrecognized action", "Other announcement"),
+    ]
+    entries = [
+        {**corp_action_entry, "eventId": event_id, "name": name, "title": title}
+        for event_id, (_, name, title) in enumerate(details, start=1)
+    ]
+    corp_action_transport.side_effect = [
+        HttpResponse(status=200, content=json.dumps({"corporateActions": page})) for page in (entries, [])
+    ]
+
+    actions = asyncio.run(_dnse.get_corp_actions_history("FPT", **kwargs))
+
+    expected = [action_type for action_type, _, _ in details] if expected_types is None else expected_types
+    assert [action.action_type for action in actions] == expected
+    if expected:
+        corp_actions_history_profile.assert_awaited_once_with("FPT")
+    else:
+        corp_actions_history_profile.assert_not_awaited()

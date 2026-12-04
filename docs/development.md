@@ -20,16 +20,20 @@ vfinance
 |       |-- _cache.py       # Private LRU domains and per-entry TTL
 |       |-- _dnse.py        # Private DNSE/Entrade data adapter
 |       |-- _utils.py       # Private async HTTP utilities
-|       |-- indices.py      # Public index and exchange membership
+|       |-- events.py       # Public corporate-action lookups and filtering
+|       |-- indices.py      # Public index lookups and exchange membership
 |       |-- models.py       # Shared business data models
+|       |-- sectors.py      # Public sector discovery and membership
 |       |-- stocks.py       # Public symbol information, quote, and history APIs
-|       |-- utils.py        # Public ticker normalization
+|       |-- utils.py        # Ticker normalization and corporate-action categories
 |       `-- py.typed        # PEP 561 typing marker
 |-- tests
 |   |-- test_cache.py       # Domain lifecycle, LRU behavior, and TTL
 |   |-- test_dnse.py        # Symbol JSON parsing and fetching
+|   |-- test_events.py      # Corporate-action filtering, caching, and errors
 |   |-- test_indices.py     # Public membership delegation, caching, and errors
 |   |-- test_package.py     # Installation and package-data smoke tests
+|   |-- test_sectors.py     # Public sector discovery, caching, and errors
 |   |-- test_stocks.py      # Public stock API delegation, caching, and errors
 |   |-- test_ticker_utils.py # Public ticker normalization
 |   `-- test_utils.py       # HTTP helper behavior and error handling
@@ -71,6 +75,12 @@ uses the project environment.
 The `dev` group also includes uv, making it available when `.venv` is activated.
 A fresh machine still needs an initial uv installation before `uv sync` can run;
 GitHub Actions uses `astral-sh/setup-uv` for that bootstrap.
+
+CloudScraper and Playwright share the optional runtime extra `web-crawler`.
+The `dev` group includes both clients so all HTTP-helper
+tests run with the normal contributor and CI commands. A runtime-only checkout
+can use `uv sync --locked --no-dev`; add `--extra web-crawler` only when those
+private helpers are needed.
 
 Use `uv run --locked ruff format .` to apply formatting. To use another supported
 interpreter, replace `3.12` in the sync command with its version.
@@ -131,18 +141,28 @@ overview is empty and the website remains `None`.
 
 `vfinance.models.StockQuote` contains a `datetime.datetime` timestamp, its
 ISO 8601 `timestamp_str`, exchange, symbol, float-valued `market_price`, `open`,
-`high`, and `low` prices, integer `volume`, and an optional float-valued `close`.
-Prices use VND per traded unit; volume counts traded units. All input fields
-except `close` are required. `timestamp_str` is derived automatically from `timestamp`,
-preserving fractional seconds and any timezone offset. Omitting `close` leaves
-it as `None`, indicating trading is ongoing and the closing price is not finalized.
-Like `SymbolInfo`, it is immutable. Timestamp timezone information is preserved.
-Import it from `vfinance.models`, not the package root or an API module.
+`high`, and `low` prices, integer `volume`, and optional `close` and
+`price_adjustment` floats. Its `corp_actions` tuple stores associated immutable
+`CorpAction` objects and defaults to empty. Stock prices use VND per traded unit,
+and stock volume counts traded units. Index quotes use points and the reported
+index volume. All input fields except `close`, `corp_actions`,
+and `price_adjustment` are required. Both optional prices default to `None`.
+`timestamp_str` is derived automatically from `timestamp`,
+using the fixed `YYYY-MM-DDTHH:MM:SS` layout and the original UTC offset, if present.
+Clock fractional seconds are omitted; seconds or fractions in the UTC offset are
+preserved. The original `timestamp` retains its precision and timezone information.
+Omitting `close` leaves it as `None`, indicating trading is ongoing and the closing
+price is not finalized. Like `SymbolInfo`, it is immutable. Import it from
+`vfinance.models`, not the package root or an API module.
 
-Both models inherit from Pydantic v2 `BaseModel`. Constructors use keyword
+`vfinance.models.SectorVolatility` represents one sector's trading activity and
+price returns. All stored fields are required. Its computed `timestamp_str`
+uses the same timestamp formatting as `StockQuote`.
+
+The business models inherit from Pydantic v2 `BaseModel`. Constructors use keyword
 arguments and strict type validation; numeric strings and boolean volumes are
 not accepted. Undeclared input fields are ignored and omitted from serialized
-output. Non-finite prices are rejected with `pydantic.ValidationError`.
+output. Non-finite numeric values are rejected with `pydantic.ValidationError`.
 Source-specific parsing and normalization remain in the adapters; models do not
 change text case or strip supplied whitespace.
 
@@ -158,8 +178,8 @@ info_json = info.model_dump_json()
 restored = SymbolInfo.model_validate_json(info_json)
 ```
 
-`StockQuote.timestamp_str` is computed from `timestamp`; supplied input values
-are ignored. Normal dumps include it, so
+`StockQuote.timestamp_str` and `SectorVolatility.timestamp_str` are computed
+from `timestamp`; supplied input values are ignored. Normal dumps include it, so
 `StockQuote.model_validate_json(quote.model_dump_json())` accepts a quote's JSON
 and recomputes the field from the validated timestamp. Use
 `quote.model_dump_json(round_trip=True)` to omit computed output fields.
@@ -291,6 +311,15 @@ propagate. An empty response whose `nextTime` does not move backward is rejected
 instead of looping indefinitely. Tests use a controlled market clock and
 synthetic responses.
 
+`vfinance._dnse.get_index_quote(index)` uses the same candle validation,
+aggregation, and 14-day lookback through `/chart-api/v2/ohlcs/index`. It accepts
+`VN30`, `VN100`, `VNINDEX`, `HNX`, `HNX30`, and `UPCOM`, ignoring case and
+surrounding whitespace. Unsupported or non-string input returns `None` without
+HTTP requests. It returns `StockQuote` with prices in index points, without the
+stock price multiplier or a company-profile lookup. The exchange is `HOSE` for
+the VN indices, `HNX` for HNX/HNX30, and `UPCOM` for UPCOM. Corporate actions and
+price adjustments retain their empty/`None` defaults.
+
 ## Stock history
 
 `vfinance.stocks.get_history(ticker, num_days=30)` returns the available daily
@@ -329,6 +358,36 @@ filter the same cached dataset rather than fetching or retaining separate
 partial histories. Empty datasets are cached; unavailable symbols and lookup
 errors are not. Reads do not renew expiry.
 
+All per-symbol corporate actions are independently cached in
+`CORP-ACTIONS-HISTORY`, keyed by the same normalized ticker for 604800 seconds.
+Empty action histories are cached, but lookup and calculation failures do not
+populate this cache. Each call filters actions to the same calendar window as
+quotes and retains only `DIVIDEND`, `BONUS_SHARES`, `STOCK_DIVIDEND`, and
+`ISSUE_SHARES`. Match ex-rights dates and quote dates in Asia/Ho_Chi_Minh,
+interpreting timezone-naive action dates as market dates without changing the
+original action objects.
+Same-day actions with equal `action_type`, `amount`, and `ratio` are
+deduplicated, retaining the first matching action regardless of title or other
+metadata. Distinct matching actions are retained in `StockQuote.corp_actions`,
+including multiple actions on one date. Deduplication happens only while
+enriching quotes; the cached corporate-action dataset is unchanged.
+Cached quote objects and OHLC values are also unchanged.
+
+The previous close is the preceding available daily quote's actual `close`,
+including a quote before the requested window when present in the shared
+history. If there is no preceding quote or its close is `None`, attach the
+actions but leave `price_adjustment=None`. Otherwise, with previous close P,
+calculate an independent adjusted price for each action:
+
+- Cash dividend: `P - amount`.
+- Bonus shares or stock dividend: `P / (1 + ratio)`.
+- Share issuance: `(P + ratio * amount) / (1 + ratio)`.
+
+Each delta is P minus that action's adjusted price. The final reference price is
+`P - sum(all deltas)`, not a compounded or combined-ratio adjustment. It does
+not replace any OHLC field. Invalid or non-finite adjustments follow the normal
+history error policy.
+
 The calendar window is evaluated on every call, but newly completed sessions
 can be absent until the seven-day cache expires. The private adapter is queried
 again after expiry rather than at every market midnight.
@@ -353,6 +412,55 @@ Empty arrays return `[]` without a profile lookup. HTTP 404, missing required
 fields, all-null arrays, or an unavailable listing profile return `None`.
 Other HTTP failures, malformed JSON or daily bars, transport errors, and
 cancellation propagate as in the private quote adapter.
+
+## Index quotes
+
+`vfinance.indices.get_index_quote(index)` delegates to
+`vfinance._dnse.get_index_quote` for `VN30`, `VN100`, `VNINDEX`, `HNX`, `HNX30`,
+and `UPCOM`. Successful immutable quotes are cached in `INDEX-QUOTE` for 300
+seconds (5 minutes), keyed by the stripped uppercase index code. Reads do not
+renew expiry. Prices remain in index points, not VND; this cache is separate
+from stock quotes and index membership.
+
+Unsupported indices and unavailable quotes return `None` and are not cached.
+Non-string input and lookup exceptions are logged with the original input,
+exception type/message, and traceback. They return `None` unless
+`raise_on_error` is supplied, regardless of its value, in which case the original
+exception is re-raised. Other keywords are ignored. Cancellation propagates
+without failure logging or caching.
+
+## Index history
+
+`vfinance.indices.get_index_history(index, num_days=30)` shares a five-calendar-year
+dataset per stripped uppercase index code in `INDEX-HISTORY` for 604800 seconds
+(7 days), including empty datasets. Every call returns a new list ordered oldest
+to newest, filtered to an inclusive start and an exclusive Asia/Ho_Chi_Minh
+midnight today. Non-positive counts use 30 days; booleans and non-integers are
+rejected. Stock and index history use `utils._get_history_window` for the same
+five-year lower bound, including the February 28 fallback on leap-day lookbacks.
+
+Cache reads do not renew expiry, and crossing market midnight does not invalidate
+the dataset. Newly completed sessions can remain absent until expiry. Missing
+history and failures are not cached. Input and lookup exceptions are logged with
+the original index, requested day count, exception type/message, and traceback.
+They return `None` unless `raise_on_error` is supplied, regardless of its value;
+other keywords are ignored. Cancellation propagates without failure logging.
+
+`vfinance._dnse.get_index_history(index, num_days=30)` requests
+`/chart-api/v2/ohlcs/index` with `resolution=1D`. It accepts `VN30`, `VN100`,
+`VNINDEX`, `HNX`, `HNX30`, and `UPCOM`, ignoring case and surrounding whitespace.
+Invalid indices return `None` before validating the day count or making requests.
+For supported indices, the requested calendar-day window and count validation
+match the private stock-history adapter; the private lookup has no five-year cap.
+
+The adapters share daily-bar validation and parsing, but index values remain in
+points rather than being multiplied by 1000. The private index adapter retains
+response order, resolves exchanges from the supported-index mapping, and makes
+no company-profile or corporate-action requests. A null close uses the same
+day's open for `market_price`; corporate actions and price adjustments retain
+their empty/`None` defaults. Empty arrays return `[]`; HTTP 404, missing required
+fields, and all-null arrays return `None`. Other failures propagate as in the
+private stock-history adapter.
 
 ## Index and exchange membership
 
@@ -395,13 +503,21 @@ Package initialization loads only `data` into `vfinance._dnse.DNSE_GICS_SECTORS`
 mapping industry-group labels to DNSE slugs. Missing, unreadable, invalid JSON,
 or missing/invalid `data` produces an empty dict instead of preventing imports.
 
+Public sector lookups are defined in `vfinance.sectors`, not re-exported from
+`vfinance.indices`.
+
+`vfinance.sectors.get_sector_list()` returns a fresh slug-to-name dictionary
+from this mapping without HTTP requests or additional caching. Labels are
+preserved, and an empty mapping yields `{}`. Mutating the result does not
+change the shared definitions or later lookups.
+
 `vfinance._dnse.get_sector_members(sector_slug)` accepts only slugs from that
 mapping, ignoring input case and surrounding whitespace. It requests
 `/market-api/gics/sectors/<SLUG>` and returns the reported `symbols` in response
 order. Unsupported inputs, unavailable mappings, HTTP/transport/decoding errors,
 and invalid symbol lists return `[]`; cancellation propagates unchanged.
 
-`vfinance.indices.get_sector_members(sector)` first tries the sanitized uppercase
+`vfinance.sectors.get_sector_members(sector)` first tries the sanitized uppercase
 industry-group name, then a lowercase hyphen-separated slug. ASCII and Unicode
 punctuation become word separators, repeated whitespace is collapsed, and
 Vietnamese accents are retained. The resolved slug is passed to the private
@@ -410,9 +526,130 @@ ticker-code format as public index membership before caching.
 
 Non-empty results are cached in `SECTOR-MEMBERS` for 604800 seconds (7 days),
 keyed by the resolved slug so name and slug variants share membership. Every call
-returns a fresh list; empty results and failures are not cached. Wrapper logging,
-ignored keywords, presence-based `raise_on_error`, and cancellation follow
-the public index-membership API.
+returns a fresh list; empty results and failures are not cached. Wrapper logging
+uses `vfinance.sectors`. Ignored keywords, presence-based `raise_on_error`, and
+cancellation follow the public index-membership API.
+
+## Sector snapshots
+
+`vfinance.sectors.get_all_sector_snapshots(**kwargs)` retrieves the market-wide
+dataset through `vfinance._dnse.get_all_sector_snapshots`. Successful results,
+including empty dictionaries, are cached in `SECTOR-SNAPSHOTS` under `ALL` for
+900 seconds (15 minutes). The adapter result is copied before caching.
+Nonempty bulk results return the cached dictionary of immutable
+`models.SectorVolatility` objects directly; callers must copy the mapping
+before changing its entries. Empty results return `{}`. Reads do not renew
+expiry.
+
+`vfinance.sectors.get_sector_snapshot(sector, **kwargs)` uses the same
+name/slug resolver as sector membership. Unsupported names/slugs and unavailable
+definitions return `None` without retrieving snapshots. Supported inputs
+delegate to the public bulk lookup and select the normalized slug from that
+shared dataset; a missing entry returns `None`.
+
+Bulk lookup failures are logged once through `vfinance.sectors` and return `{}`
+unless `raise_on_error` is present, regardless of its value, in which case the
+original exception propagates. The single-sector lookup logs its input failures
+and returns `None` by default, while leaving lookup failure handling to the bulk
+API. Errors are not cached, other keywords are ignored, and cancellation
+propagates without failure logging.
+
+`vfinance._dnse.get_all_sector_snapshots(**kwargs)` retrieves one all-sector
+snapshot and returns immutable `models.SectorVolatility` objects keyed by sector
+slug. All keywords are ignored. A valid empty sector list returns `{}`; this
+private adapter has no cache.
+
+`vfinance._dnse_mqtt` connects anonymously to
+`wss://datafeed.dnse.com.vn/wss`, subscribes to `stats/sector/volatility`, and
+decodes the type-730 Protobuf envelope. Each sector's own timestamp is converted
+to Asia/Ho_Chi_Minh, rather than replaced with retrieval time or the enclosing
+list's timestamp.
+
+The adapter matches returns by their period keys, not array positions. It
+requires `1d`, `7d`, `1m`, `3m`, `6m`, `1y`, `3y`, and `5y`; additional periods
+are ignored. Returns remain percentage points, so 2.44 means 2.44%. Volume is
+multiplied by 10 into shares, market capitalization remains unchanged in VND,
+and gross traded value is multiplied by 1,000,000,000 into VND. No extra rounding
+is applied. These activity snapshots do not establish sector index levels or
+OHLC history.
+
+Each lookup owns a Paho MQTT client and its TLS/WebSocket connection. Blocking
+connection and receive work runs through `asyncio.to_thread`, so ordinary
+`asyncio.run` works on Windows without replacing the caller's event-loop policy.
+A 20-second monotonic receive deadline bounds polling. Cancellation signals the
+worker to stop; any in-flight blocking operation must return before the worker
+can disconnect and close its socket. Connection, subscription, decoding, and
+validation failures propagate without logging or fallback data. Missing names,
+slugs, timestamps, required periods, duplicate slugs, and malformed period
+mappings are rejected; model validation rejects non-finite normalized values.
+
+## Corporate actions
+
+`vfinance.events.get_upcoming_corp_actions(**kwargs)` retrieves one market-wide
+dataset through `vfinance._dnse.get_upcoming_corp_actions`. Successful results,
+including empty lists, are cached in `CORP-ACTIONS` under `UPCOMING` for
+86400 seconds (24 hours). Reads do not renew expiry. The cached list is copied
+from the adapter result, and every public return is a fresh list of immutable
+`models.CorpAction` objects.
+
+`filter_symbol` is normalized with `utils.normalize_ticker` and compared by
+bare CODE. `filter_action_type` matches canonical action codes without case
+sensitivity or surrounding whitespace; unsupported codes match nothing. Both
+filters must match when combined. Validate supplied filters as strings before
+lookup, and filter after retrieving the shared dataset rather than caching a
+filtered subset. Canonical string constants such as `utils.DIVIDEND` and
+`utils.BONUS_SHARES` are public and remain ordinary strings. Their shared
+`utils.CorpActionType` literal alias types `models.CorpAction.action_type` and
+the adapter mapping values. Model validation rejects unsupported or noncanonical
+codes; `filter_action_type` still accepts arbitrary strings for case-insensitive
+matching. The DNSE adapter keeps its human-readable
+label-to-code mapping private in `_dnse._CORP_ACTION_TYPES`, referencing these
+constants and falling back to `utils.OTHER`.
+
+The private adapter fetches 100-row pages from the anonymous corporate-action
+feed until an empty page, preserving first-seen order and deduplicating by event
+ID rather than trusting totals. Repeated pages without progress raise an error.
+Listing exchanges come from the bulk symbol-profile lookup. Its private
+`delay_seconds_between_batch` option controls randomized pauses between pages
+and profile batches; the public wrapper does not expose transport options.
+Missing scheduled action dates become `None`, and empty announcement URLs
+remain empty strings. Cash dividends and subscription prices are VND per share,
+stored in `amount` for `DIVIDEND` and `ISSUE_SHARES`, respectively. Issuance
+prices must follow the price label, so a cash dividend from a combined
+announcement is not mistaken for the subscription price. Comma-grouped issuance
+prices such as `13,500` mean 13500 VND; other amounts retain their Vietnamese
+number formatting. Missing or invalid issuance prices raise an error. Share
+ratios divide new or offered shares by existing shares.
+
+`vfinance._dnse.get_corp_actions_history(ticker, **kwargs)` retrieves all
+available per-symbol history from `/senses-api/corporate-actions/history`,
+including all action types by default. Its optional `filter_action_types`
+accepts a nonempty list of strings and matches action codes without case
+sensitivity or surrounding whitespace. Omitted, empty, non-list, or mixed-type
+filters include all action types; unsupported codes in a valid list match no
+actions. It normalizes and checks returned symbols, shares the upcoming
+adapter's pagination, event-ID deduplication and repeated-page guard, and applies the same
+`delay_seconds_between_batch` validation and randomized inter-page pauses.
+It does not rely on page totals, short pages, or source ordering. Resolve the
+listing exchange once after finding relevant entries, and return actions sorted
+by ex-rights date ascending. Empty or entirely irrelevant history returns `[]`
+without a profile request; an unavailable required profile raises an error.
+
+Both adapters classify labels without case sensitivity. Financial parsing tries
+the action-specific `titleEvent` and `note` text before the shared article
+`title`, while retaining the original title on the model. Share ratios support
+both existing:new notation and percentages, converting percentages to new shares
+per existing share. Historical ratios also accept dot decimals when the token is
+not a valid Vietnamese grouped number; existing thousands separators and comma
+decimals retain their interpretation. Prefer action-specific financial details
+over ratios from shared multi-action articles. Transport, data, and cancellation
+errors propagate from the private history adapter without partial results.
+
+Failures in the public upcoming-actions wrapper are not cached. They are logged
+through `vfinance.events`, including filter context, exception type/message, and
+the original traceback, and return
+`[]` unless the presence-based `raise_on_error` keyword is supplied.
+Other keywords are ignored, and cancellation propagates without failure logging.
 
 ## Internal cache
 
@@ -465,6 +702,10 @@ sleeping.
 ## HTTP utilities
 
 Private helpers in `vfinance._utils` return `HttpResponse` objects.
+CloudScraper and Playwright client types are imported only for type checking.
+Public data APIs use the standard-library helper and require neither optional
+client. The other helpers still use caller-owned scraper or browser objects.
+
 `fetch_url_async(url, **kwargs)` uses only standard-library HTTP operations:
 it copies `headers` into a GET request and accepts a socket `timeout` in seconds
 (30 by default; invalid values fall back to 30). HTTP(S) redirects are followed unless
@@ -508,8 +749,9 @@ The unit tests mock browser APIs and do not require browser downloads.
 ## Dependency management
 
 Use `uv add <package>` for runtime dependencies and `uv add --dev <package>` for
-development tools. Use `uv remove <package>` or `uv remove --dev <package>` to
-remove them. uv updates `pyproject.toml`, `uv.lock`, and the environment together.
+development tools. Use `uv add --optional <extra> <package>` for optional
+runtime dependencies. Use `uv remove <package>` or `uv remove --dev <package>`
+to remove them. uv updates `pyproject.toml`, `uv.lock`, and the environment together.
 
 Keep an explicit upper bound on each direct dependency; raise it deliberately
 when adopting a new major version. For example, use

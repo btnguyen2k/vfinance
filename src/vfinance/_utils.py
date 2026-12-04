@@ -5,13 +5,14 @@ import gzip
 import math
 import zlib
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib import request as urllib_request
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
-from cloudscraper import CloudScraper
-from playwright.async_api import Browser
+if TYPE_CHECKING:
+    from cloudscraper import CloudScraper
+    from playwright.async_api import Browser
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,17 +124,15 @@ async def fetch_url_async(url: str, **kwargs: Any) -> HttpResponse:
             except LookupError:
                 content = body.decode("utf-8", errors="replace")
 
-            status = response.getcode()
+            status = response.status or 0
             location = response.headers.get("Location")
-            redirect_url = (
-                urljoin(response.geturl(), location) if status in {301, 302, 303, 307, 308} and location else None
-            )
+            redirect_url = urljoin(response.url, location) if status in {301, 302, 303, 307, 308} and location else None
             return HttpResponse(status=status, content=content, redirect_url=redirect_url)
 
     return await asyncio.to_thread(fetch)
 
 
-async def fetch_url_cloudscraper_async(url: str, scraper: CloudScraper, **kwargs: Any) -> HttpResponse:
+async def fetch_url_cloudscraper_async(url: str, scraper: "CloudScraper", **kwargs: Any) -> HttpResponse:
     """Fetch decoded text using GET without blocking the event loop.
 
     Build request options from supported GET kwargs. Positive, finite int/float
@@ -190,7 +189,7 @@ async def fetch_url_cloudscraper_async(url: str, scraper: CloudScraper, **kwargs
     return await asyncio.to_thread(fetch)
 
 
-async def fetch_url_playwright_async(url: str, browser: Browser, **kwargs: Any) -> HttpResponse:
+async def fetch_url_playwright_async(url: str, browser: "Browser", **kwargs: Any) -> HttpResponse:
     """Fetch rendered HTML using a caller-owned async Playwright browser.
 
     Copy supported Browser.new_context options into a fresh context and
