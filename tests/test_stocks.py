@@ -332,7 +332,7 @@ def test_get_info_multi_delegates_to_the_http_backed_adapter(
     assert result["BID"].exchange == "HOSE"
     assert asyncio.run(stocks.get_info("HOSE:BID")) is result["BID"]
     assert asyncio.run(stocks.get_info_multi(["BID", "FPT"])) == result
-    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT,BID")
+    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT,BID", retries=2)
 
 
 @pytest.fixture

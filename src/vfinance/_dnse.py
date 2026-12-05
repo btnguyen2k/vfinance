@@ -188,7 +188,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
         fetched = 0
         try:
             response = await _utils.fetch_url_async(
-                f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={','.join(batch)}"
+                f"{_BASE_URL.rstrip('/')}/market-api/tickers?symbol={','.join(batch)}", retries=2
             )
             if not response.is_successful():
                 return profiles
