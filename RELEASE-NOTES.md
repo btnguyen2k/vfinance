@@ -1,5 +1,11 @@
 # vfinance Release Notes
 
+## 2026-12-05 - v0.3.3
+
+### Added/Refactoring/Deprecation
+
+- Feat(http): add configurable retries with exponential backoff
+
 ## 2026-12-05 - v0.3.2
 
 ### Added/Refactoring/Deprecation

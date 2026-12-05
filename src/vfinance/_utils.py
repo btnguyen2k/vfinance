@@ -7,7 +7,7 @@ import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib import request as urllib_request
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 
 if TYPE_CHECKING:
@@ -73,13 +73,21 @@ async def fetch_url_async(url: str, **kwargs: Any) -> HttpResponse:
     default to 30. Follow HTTP(S) redirects unless allow_redirects is false.
     Ignore unsupported kwargs.
 
+    A nonnegative int retries sets the number of additional attempts, default 0;
+    missing, boolean, non-integer, or negative values use 0. Retry connection
+    failures (urllib.error.URLError, ConnectionError, and TimeoutError) and HTTP
+    403/408 responses, waiting asynchronously for 1, 2, 4, ... seconds between
+    attempts. retries=2 permits three requests in total. The socket timeout
+    applies separately to each attempt.
+
     Decode gzip/deflate content and the declared charset, falling back to UTF-8
     for missing or unknown charsets. Replace undecodable characters. Unsupported
     content encodings raise ValueError.
 
-    Return HTTP error statuses normally and resolve pending redirect targets.
-    Propagate transport and body-reading errors. Close the response in the
-    worker; cancelling the coroutine does not stop its blocking request.
+    Return HTTP error statuses normally after eligible retries are exhausted,
+    and resolve pending redirect targets. Propagate the final connection error
+    and other transport or body-reading errors. Close each response in the
+    worker; cancelling the coroutine stops retries but not its blocking request.
     """
     if urlsplit(url).scheme not in {"http", "https"}:
         raise ValueError("URL must use HTTP or HTTPS")
@@ -87,6 +95,10 @@ async def fetch_url_async(url: str, **kwargs: Any) -> HttpResponse:
     timeout = kwargs.get("timeout", 30)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < math.inf:
         timeout = 30
+
+    retries = kwargs.get("retries", 0)
+    if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+        retries = 0
 
     request_kwargs: dict[str, Any] = {"method": "GET"}
     if "headers" in kwargs:
@@ -129,7 +141,18 @@ async def fetch_url_async(url: str, **kwargs: Any) -> HttpResponse:
             redirect_url = urljoin(response.url, location) if status in {301, 302, 303, 307, 308} and location else None
             return HttpResponse(status=status, content=content, redirect_url=redirect_url)
 
-    return await asyncio.to_thread(fetch)
+    retry_count = 0
+    while True:
+        try:
+            result = await asyncio.to_thread(fetch)
+        except (URLError, ConnectionError, TimeoutError):
+            if retry_count >= retries:
+                raise
+        else:
+            if result.status not in {403, 408} or retry_count >= retries:
+                return result
+        await asyncio.sleep(2**retry_count)
+        retry_count += 1
 
 
 async def fetch_url_cloudscraper_async(url: str, scraper: "CloudScraper", **kwargs: Any) -> HttpResponse:

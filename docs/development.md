@@ -205,7 +205,9 @@ pauses for a uniformly random duration between `delay / 2` and `delay`, where
 Boolean, nonnumeric, non-finite, and non-positive values use the default.
 Missing symbols are omitted.
 Results are always keyed by normalized uppercase bare ticker codes.
-An HTTP error stops further requests and returns the profiles already collected,
+Each batch enables two retries for connection failures and HTTP 403/408, using
+the HTTP helper's exponential backoff.
+A final HTTP error stops further requests and returns the profiles already collected,
 or `{}` when none have been collected. Network, decoding, and profile validation
 exceptions propagate, as does cancellation.
 
@@ -714,6 +716,16 @@ it copies `headers` into a GET request and accepts a socket `timeout` in seconds
 `allow_redirects=False`, which returns an absolute pending `redirect_url`.
 Unsupported kwargs are ignored. Fetching, decoding, and response cleanup run
 in a worker thread; cancellation does not stop that blocking worker.
+
+The `retries` option is the number of additional attempts, defaulting to 0.
+Boolean, non-integer, and negative values also use 0; `retries=2` allows one
+initial request and two retries. Connection failures (`urllib.error.URLError`,
+`ConnectionError`, and `TimeoutError`) and HTTP 403/408 trigger retries with
+non-blocking waits of 1, 2, 4, ... seconds. The socket timeout applies per attempt.
+Every response is closed before retrying. Exhausted HTTP retries return the
+last response; exhausted connection retries raise the last exception. Other
+HTTP statuses and decoding failures are not retried. Cancellation during
+backoff propagates immediately without starting another request.
 
 The standard-library helper decodes gzip/deflate content and the declared
 charset, falling back to UTF-8 for missing or unknown charsets and replacing

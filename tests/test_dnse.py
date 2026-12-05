@@ -224,7 +224,7 @@ def test_get_info_multi_uses_the_same_profile_mapping_as_single_lookup(
     transport.reset_mock()
 
     assert asyncio.run(_dnse.get_info_multi(["FPT", "UNKNOWN"])) == {"FPT": profile}
-    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT,UNKNOWN")
+    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT,UNKNOWN", retries=2)
 
 
 def test_get_info_multi_normalizes_filters_and_deduplicates_tickers(
@@ -261,7 +261,7 @@ def test_get_info_multi_normalizes_filters_and_deduplicates_tickers(
         "BID": SymbolInfo(exchange="HOSE", symbol="BID", name="BID", overview=""),
         "ABC.Z": SymbolInfo(exchange="UPCOM", symbol="ABC.Z", name="Example", overview=""),
     }
-    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=BID,ABC.Z,UNKNOWN")
+    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=BID,ABC.Z,UNKNOWN", retries=2)
 
 
 @pytest.mark.parametrize(
@@ -274,7 +274,7 @@ def test_get_info_multi_always_uses_bare_code_keys(kwargs: dict[str, object], tr
     assert set(result) == {"FPT"}
     assert result["FPT"].symbol == "FPT"
     assert result["FPT"].exchange == "HOSE"
-    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT")
+    transport.assert_awaited_once_with("https://api.dnse.com.vn/market-api/tickers?symbol=FPT", retries=2)
 
 
 @pytest.mark.parametrize("tickers", [[], ["", "HOSE:FPT.VN"], [None, 123]])
@@ -314,7 +314,7 @@ def test_get_info_multi_batches_unique_symbols_in_groups_of_at_most_twenty(
     assert set(result) == set(symbols)
     assert all(profile.symbol == code for code, profile in result.items())
     assert transport.await_args_list == [
-        call(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batch)}") for batch in batches
+        call(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batch)}", retries=2) for batch in batches
     ]
     assert batch_sleep.await_count == len(batches) - 1
 
@@ -372,13 +372,13 @@ def test_get_info_multi_randomizes_pauses_only_between_batches(
     asyncio.run(_dnse.get_info_multi(symbols))
 
     assert events.mock_calls == [
-        call.fetch(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[0])}"),
+        call.fetch(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[0])}", retries=2),
         call.uniform(0.25, 0.5),
         call.sleep(0.3),
-        call.fetch(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[1])}"),
+        call.fetch(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[1])}", retries=2),
         call.uniform(0.25, 0.5),
         call.sleep(0.4),
-        call.fetch(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[2])}"),
+        call.fetch(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batches[2])}", retries=2),
     ]
 
 
