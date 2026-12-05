@@ -3,3 +3,4 @@
 #   git log origin..HEAD | grep "^\s" > .semrelease/this_release
 #!VERSION=0.3.1
 - fix(events): parse comma and dot decimals in corporate actions
+- patch(stocks): adjust profile batch pauses
