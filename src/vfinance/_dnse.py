@@ -66,9 +66,7 @@ _CORP_ACTION_TYPES: dict[str, utils.CorpActionType] = {
     "họp đhcđ thường niên": utils.AGM,
     "phát hành thêm": utils.ISSUE_SHARES,
 }
-_CORP_ACTION_NUMBER = r"\d+(?:\.\d{3})*(?:,\d+)?"
-_CORP_ACTION_RATIO_NUMBER = rf"(?:{_CORP_ACTION_NUMBER}|\d+\.\d+)"
-_CORP_ACTION_COMMA_GROUPED_NUMBER = r"\d{1,3}(?:,\d{3})+"
+_CORP_ACTION_NUMBER = r"\d+(?:[.,]\d+)?"
 
 
 async def get_info(ticker: str) -> models.SymbolInfo | None:
@@ -141,8 +139,8 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             delay_seconds_between_batch (int | float): Pause endpoint in
                 seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
                 or non-positive values use 0.5. Before another batch, pause for
-                a uniformly random duration between 0.25 seconds and this value.
-                Positive values below 0.25 are used unchanged.
+                a uniformly random duration between half this value and the
+                full value.
 
     Returns:
         dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles keyed
@@ -223,7 +221,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
                     elapsed,
                 )
         if start + 20 < len(symbols):
-            await asyncio.sleep(random.uniform(0.25, delay))
+            await asyncio.sleep(random.uniform(delay / 2, delay))
     return profiles
 
 
@@ -786,10 +784,10 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
             ignored. Supported option:
             delay_seconds_between_batch (int | float): Pause endpoint in
                 seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
-                or non-positive values use 0.5. Before another action page or
-                listing-profile batch, pause for a uniformly random duration
-                between 0.25 seconds and this value. Positive values below 0.25
-                are used unchanged.
+                or non-positive values use 0.5. Before another action page,
+                pause for a uniformly random duration between 0.25 seconds
+                and this value. Between listing-profile batches, the range is
+                half this value to the full value.
 
     Returns:
         list[vfinance.models.CorpAction]: Actions in first-seen response order,
@@ -905,8 +903,8 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
         amount = _parse_corp_action_number(match[1])
     elif action_type in {utils.BONUS_SHARES, utils.STOCK_DIVIDEND, utils.ISSUE_SHARES}:
         match = _find_corp_action_detail(
-            rf"t[ỷỉ]\s*lệ\s*({_CORP_ACTION_RATIO_NUMBER})"
-            rf"(?:\s*:\s*({_CORP_ACTION_RATIO_NUMBER})(?!\d|[.,]\d)|\s*%)",
+            rf"t[ỷỉ]\s*lệ\s*({_CORP_ACTION_NUMBER})"
+            rf"(?:\s*:\s*({_CORP_ACTION_NUMBER})(?!\d|[.,]\d)|\s*%)",
             descriptions,
         )
         if match is None:
@@ -920,15 +918,12 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
             ratio = _parse_corp_action_number(match[2]) / first
     if action_type == utils.ISSUE_SHARES:
         match = _find_corp_action_detail(
-            rf"giá\s*({_CORP_ACTION_COMMA_GROUPED_NUMBER}|{_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
+            rf"giá\s*({_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
             descriptions,
         )
         if match is None:
             raise ValueError(f"DNSE corporate-action details for {profile.symbol} are missing an issuance price")
-        price = match[1]
-        if re.fullmatch(_CORP_ACTION_COMMA_GROUPED_NUMBER, price) is not None:
-            price = price.replace(",", "")
-        amount = _parse_corp_action_number(price)
+        amount = _parse_corp_action_number(match[1])
     return models.CorpAction(
         exchange=profile.exchange,
         symbol=profile.symbol,
@@ -952,9 +947,7 @@ def _find_corp_action_detail(pattern: str, descriptions: list[str]) -> re.Match[
 
 
 def _parse_corp_action_number(value: str) -> float:
-    if re.fullmatch(_CORP_ACTION_NUMBER, value) is not None:
-        value = value.replace(".", "").replace(",", ".")
-    number = float(value)
+    number = float(value.replace(",", "."))
     if not math.isfinite(number):
         raise ValueError("DNSE corporate-action amounts and ratios must be finite")
     return number

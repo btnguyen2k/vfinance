@@ -198,9 +198,10 @@ validation, and transport exceptions propagate unchanged. The JSON uses
 `vfinance._dnse.get_info_multi(tickers)` uses the same profile parser for bulk
 lookups. It skips malformed entries in the input list, normalizes and de-duplicates
 symbols, and requests up to 20 symbols per call. Between batches it asynchronously
-pauses for a uniformly random duration between 0.25 seconds and the positive
-`delay_seconds_between_batch` option (default 0.5 seconds). Boolean, nonnumeric,
-non-finite, and non-positive values use the default. Missing symbols are omitted.
+pauses for a uniformly random duration between `delay / 2` and `delay`, where
+`delay` is the positive `delay_seconds_between_batch` option (default 0.5 seconds).
+Boolean, nonnumeric, non-finite, and non-positive values use the default.
+Missing symbols are omitted.
 Results are always keyed by normalized uppercase bare ticker codes.
 An HTTP error stops further requests and returns the profiles already collected,
 or `{}` when none have been collected. Network, decoding, and profile validation
@@ -616,10 +617,11 @@ Missing scheduled action dates become `None`, and empty announcement URLs
 remain empty strings. Cash dividends and subscription prices are VND per share,
 stored in `amount` for `DIVIDEND` and `ISSUE_SHARES`, respectively. Issuance
 prices must follow the price label, so a cash dividend from a combined
-announcement is not mistaken for the subscription price. Comma-grouped issuance
-prices such as `13,500` mean 13500 VND; other amounts retain their Vietnamese
-number formatting. Missing or invalid issuance prices raise an error. Share
-ratios divide new or offered shares by existing shares.
+announcement is not mistaken for the subscription price. DNSE numeric text has
+no thousands separators: both `,` and `.` are decimal separators for amounts
+and share ratios. For example, `226.9` and `226,9` both mean 226.9 VND per share,
+while `13,500` means 13.5 VND per share. Missing or invalid issuance prices raise
+an error. Share ratios divide new or offered shares by existing shares.
 
 `vfinance._dnse.get_corp_actions_history(ticker, **kwargs)` retrieves all
 available per-symbol history from `/senses-api/corporate-actions/history`,
@@ -639,11 +641,9 @@ Both adapters classify labels without case sensitivity. Financial parsing tries
 the action-specific `titleEvent` and `note` text before the shared article
 `title`, while retaining the original title on the model. Share ratios support
 both existing:new notation and percentages, converting percentages to new shares
-per existing share. Historical ratios also accept dot decimals when the token is
-not a valid Vietnamese grouped number; existing thousands separators and comma
-decimals retain their interpretation. Prefer action-specific financial details
-over ratios from shared multi-action articles. Transport, data, and cancellation
-errors propagate from the private history adapter without partial results.
+per existing share. Prefer action-specific financial details over ratios from
+shared multi-action articles. Transport, data, and cancellation errors propagate
+from the private history adapter without partial results.
 
 Failures in the public upcoming-actions wrapper are not cached. They are logged
 through `vfinance.events`, including filter context, exception type/message, and

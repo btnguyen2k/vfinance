@@ -394,13 +394,13 @@ def test_get_info_multi_uses_valid_batch_delay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     transport.return_value = HttpResponse(status=200, content='{"data": []}')
-    jitter = (0.25 + delay) / 2
+    jitter = delay * 0.75
     uniform = Mock(return_value=jitter)
     monkeypatch.setattr(random, "uniform", uniform)
 
     asyncio.run(_dnse.get_info_multi([f"S{i}" for i in range(21)], delay_seconds_between_batch=delay))
 
-    uniform.assert_called_once_with(0.25, delay)
+    uniform.assert_called_once_with(delay / 2, delay)
     batch_sleep.assert_awaited_once_with(jitter)
 
 
@@ -1930,9 +1930,23 @@ def test_get_upcoming_corp_actions_propagates_cancellation_during_batch_delay(
         ),
         (
             "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
-            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n 1.234,5 \u0111\u1ed3ng/CP",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n 1234,5 \u0111\u1ed3ng/CP",
             "DIVIDEND",
             1234.5,
+            None,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c n\u0103m 2012 b\u1eb1ng ti\u1ec1n 226.9 \u0111\u1ed3ng/CP",
+            "DIVIDEND",
+            226.9,
+            None,
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n 226.900 \u0111\u1ed3ng/CP",
+            "DIVIDEND",
+            226.9,
             None,
         ),
         (
@@ -1961,11 +1975,18 @@ def test_get_upcoming_corp_actions_propagates_cancellation_during_batch_delay(
             "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 1.000:12,5",
             "BONUS_SHARES",
             None,
-            0.0125,
+            12.5,
         ),
         (
             "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
-            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 15.5%",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:12.345",
+            "BONUS_SHARES",
+            None,
+            0.12345,
+        ),
+        (
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu",
+            "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 15.500%",
             "BONUS_SHARES",
             None,
             0.155,
@@ -2067,7 +2088,7 @@ def test_get_upcoming_corp_actions_parses_categories_and_financial_details(
 
 @pytest.mark.parametrize(
     ("price", "amount"),
-    [("10000", 10000.0), ("10.000", 10000.0), ("13,500", 13500.0), ("12.345,5", 12345.5)],
+    [("10000", 10000.0), ("10.000", 10.0), ("13,500", 13.5), ("12345.5", 12345.5), ("12345,5", 12345.5)],
 )
 def test_get_upcoming_corp_actions_parses_issuance_prices(
     price: str,
@@ -2097,6 +2118,8 @@ def test_get_upcoming_corp_actions_parses_issuance_prices(
         "",
         "gi\u00e1 -10000 \u0111\u1ed3ng/CP",
         "gi\u00e1 1,23,4 \u0111\u1ed3ng/CP",
+        "gi\u00e1 12.345,5 \u0111\u1ed3ng/CP",
+        "gi\u00e1 1,234,567 \u0111\u1ed3ng/CP",
         f"gi\u00e1 {'9' * 400} \u0111\u1ed3ng/CP",
     ],
 )
@@ -2221,8 +2244,17 @@ def test_get_upcoming_corp_actions_rejects_invalid_fields(
             "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
             "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n -1000 \u0111\u1ed3ng/CP",
         ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n 1.234,5 \u0111\u1ed3ng/CP",
+        ),
+        (
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n m\u1eb7t",
+            "Tr\u1ea3 c\u1ed5 t\u1ee9c b\u1eb1ng ti\u1ec1n 1.234.567 \u0111\u1ed3ng/CP",
+        ),
         ("Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu", "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 0:12"),
         ("Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu", "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:12,3,4"),
+        ("Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu", "Th\u01b0\u1edfng c\u1ed5 phi\u1ebfu t\u1ef7 l\u1ec7 100:1.234,5"),
     ],
 )
 def test_get_upcoming_corp_actions_rejects_unparseable_financial_details(
