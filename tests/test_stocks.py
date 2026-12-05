@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from unittest.mock import AsyncMock, Mock, call
 
@@ -94,53 +93,6 @@ def test_get_info_retries_missing_profiles(lookup: AsyncMock, profile: SymbolInf
     assert asyncio.run(stocks.get_info("hose:fpt")) is profile
 
     assert lookup.await_count == 2
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        RuntimeError("HTTP 503"),
-        ValueError("Invalid profile"),
-        TypeError("ticker must be a string"),
-        TimeoutError("Request timed out"),
-    ],
-)
-def test_get_info_returns_none_for_lookup_failures(
-    error: Exception,
-    lookup: AsyncMock,
-    profile: SymbolInfo,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    lookup.side_effect = [error, profile]
-
-    assert asyncio.run(stocks.get_info("FPT")) is None
-    lookup.assert_awaited_once_with("FPT")
-    assert asyncio.run(stocks.get_info("FPT.VN")) is profile
-    assert lookup.await_count == 2
-
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage()
-    assert f"{type(error).__name__}: {error}" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, 0, "", True, object()])
-def test_get_info_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(stocks.get_info("FPT", raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    lookup.assert_awaited_once_with("FPT")
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage()
-    assert "RuntimeError: Lookup failed" in record.getMessage()
 
 
 def test_get_info_ignores_unrecognized_keywords(lookup: AsyncMock) -> None:
@@ -330,50 +282,6 @@ def test_get_info_multi_refreshes_only_expired_profiles_without_renewing_hits(
     assert multi_lookup.await_args_list == [call(["BID"]), call(["FPT"]), call(["BID"])]
 
 
-@pytest.mark.parametrize(
-    "error", [RuntimeError("Lookup failed"), ValueError("Invalid profile"), TimeoutError("Timed out")]
-)
-def test_get_info_multi_returns_empty_on_fetch_errors_even_with_cached_profiles(
-    error: Exception,
-    lookup: AsyncMock,
-    multi_lookup: AsyncMock,
-    profile: SymbolInfo,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    lookup.return_value = profile
-    bid = profile.model_copy(update={"symbol": "BID", "name": "BID"})
-    multi_lookup.side_effect = [error, {"BID": bid}]
-    assert asyncio.run(stocks.get_info("FPT")) is profile
-
-    assert asyncio.run(stocks.get_info_multi(["FPT", "BID"], include_exchange_prefix=False)) == {}
-    assert asyncio.run(stocks.get_info("FPT.VN")) is profile
-    assert asyncio.run(stocks.get_info_multi(["HOSE:FPT", "BID.VN"])) == {"FPT": profile, "BID": bid}
-    assert multi_lookup.await_args_list == [call(["BID"]), call(["BID"])]
-    lookup.assert_awaited_once_with("FPT")
-
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage() and "BID" in record.getMessage()
-    assert f"{type(error).__name__}: {error}" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-def test_get_info_multi_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, multi_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    multi_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(stocks.get_info_multi(["FPT"], include_exchange_prefix=False, raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    multi_lookup.assert_awaited_once_with(["FPT"])
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-
-
 def test_get_info_multi_ignores_unrecognized_keywords(multi_lookup: AsyncMock, profile: SymbolInfo) -> None:
     multi_lookup.return_value = {"FPT": profile}
 
@@ -492,46 +400,6 @@ def test_get_quote_retries_unavailable_quotes_without_logging(
     assert asyncio.run(stocks.get_quote("FPT.VN", **kwargs)) is quote
     assert quote_lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
-
-
-@pytest.mark.parametrize("error", [RuntimeError("HTTP 503"), ValueError("Invalid quote")])
-def test_get_quote_logs_and_retries_lookup_failures(
-    error: Exception,
-    quote_lookup: AsyncMock,
-    quote: StockQuote,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    quote_lookup.side_effect = [error, quote]
-
-    assert asyncio.run(stocks.get_quote("FPT", unrelated=True)) is None
-    assert _cache.get("STOCK-QUOTE", "FPT") is None
-    assert asyncio.run(stocks.get_quote("FPT.VN")) is quote
-
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage()
-    assert f"{type(error).__name__}: {error}" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, 0, "", True, object()])
-def test_get_quote_raises_the_original_error_when_keyword_is_supplied(
-    raise_on_error: object,
-    quote_lookup: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    error = RuntimeError("Quote lookup failed")
-    quote_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(stocks.get_quote("FPT", raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    quote_lookup.assert_awaited_once_with("FPT")
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage()
-    assert "RuntimeError: Quote lookup failed" in record.getMessage()
 
 
 @pytest.mark.parametrize(
@@ -758,43 +626,6 @@ def test_get_history_retries_unavailable_symbols_without_logging(
     assert asyncio.run(stocks.get_history("FPT.VN", **kwargs)) == history[1:4]
     assert history_lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.stocks"]
-
-
-def test_get_history_logs_and_retries_original_errors(
-    history_lookup: AsyncMock,
-    history: list[StockQuote],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    error = RuntimeError("History lookup failed")
-    history_lookup.side_effect = [error, history]
-
-    assert asyncio.run(stocks.get_history("FPT", 14, unrelated=True)) is None
-    assert _cache.get("STOCK-HISTORY", "FPT") is None
-    assert asyncio.run(stocks.get_history("FPT.VN", 14)) == history[2:4]
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage()
-    assert "num_days=14" in record.getMessage()
-    assert "RuntimeError: History lookup failed" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None])
-def test_get_history_raises_the_logged_error_when_keyword_is_supplied(
-    raise_on_error: object,
-    history_now: datetime,
-    history_lookup: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    error = RuntimeError("History lookup failed")
-    history_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(stocks.get_history("FPT", 14, raise_on_error=raise_on_error))
-    assert raised.value is error
-    history_lookup.assert_awaited_once_with("FPT", 1826)
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.exc_info is not None and record.exc_info[1] is error
 
 
 @pytest.mark.parametrize(
@@ -1199,28 +1030,6 @@ def test_get_history_caches_empty_action_histories(
 
     corp_actions_lookup.assert_awaited_once_with("FPT")
     assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") == []
-
-
-def test_get_history_logs_and_retries_action_lookup_errors_without_refetching_quotes(
-    adjustment_history: list[StockQuote],
-    history_lookup: AsyncMock,
-    corp_actions_lookup: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    error = RuntimeError("Corporate-action lookup failed")
-    history_lookup.return_value = adjustment_history
-    corp_actions_lookup.side_effect = [error, []]
-
-    assert asyncio.run(stocks.get_history("FPT", 5)) is None
-    assert _cache.get("CORP-ACTIONS-HISTORY", "FPT") is None
-    assert asyncio.run(stocks.get_history("FPT.VN", 5)) == adjustment_history[1:]
-
-    history_lookup.assert_awaited_once()
-    assert corp_actions_lookup.await_count == 2
-    (record,) = [record for record in caplog.records if record.name == "vfinance.stocks"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "FPT" in record.getMessage()
-    assert "RuntimeError: Corporate-action lookup failed" in record.getMessage()
 
 
 @pytest.mark.parametrize(

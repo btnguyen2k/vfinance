@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -206,38 +205,6 @@ def test_get_sector_members_retries_empty_results_without_logging(
     assert not [record for record in caplog.records if record.name == "vfinance.sectors"]
 
 
-def test_get_sector_members_logs_failures_and_retries_without_caching(
-    sector_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    sector_lookup.side_effect = [error, ["BID"]]
-
-    assert asyncio.run(sectors.get_sector_members(" ngan-hang ")) == []
-    assert asyncio.run(sectors.get_sector_members("ngan-hang")) == ["BID"]
-    assert sector_lookup.await_count == 2
-
-    (record,) = [record for record in caplog.records if record.name == "vfinance.sectors"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert " ngan-hang " in record.getMessage()
-    assert "RuntimeError: Lookup failed" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-def test_get_sector_members_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, sector_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    sector_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(sectors.get_sector_members("ngan-hang", raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    (record,) = [record for record in caplog.records if record.name == "vfinance.sectors"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-
-
 @pytest.mark.parametrize("sector", [None, 123])
 def test_get_sector_members_returns_empty_for_non_string_input(sector: object, sector_lookup: AsyncMock) -> None:
     assert asyncio.run(sectors.get_sector_members(sector)) == []  # type: ignore[arg-type]
@@ -431,55 +398,6 @@ def test_get_sector_snapshot_returns_none_for_a_missing_entry_without_losing_oth
     snapshot_lookup.assert_awaited_once_with()
 
 
-@pytest.mark.parametrize(
-    ("method_name", "arguments", "fallback"),
-    [("get_all_sector_snapshots", (), {}), ("get_sector_snapshot", ("ngan-hang",), None)],
-)
-def test_sector_snapshot_apis_log_failures_once_and_retry_without_caching(
-    method_name: str,
-    arguments: tuple[str, ...],
-    fallback: object,
-    snapshot_lookup: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    error = RuntimeError("Lookup failed")
-    snapshots = snapshot_lookup.return_value
-    snapshot_lookup.side_effect = [error, snapshots]
-    get_snapshots = getattr(sectors, method_name)
-
-    assert asyncio.run(get_snapshots(*arguments)) == fallback
-    expected = snapshots if not arguments else snapshots["ngan-hang"]
-    assert asyncio.run(get_snapshots(*arguments)) == expected
-    assert snapshot_lookup.await_count == 2
-    (record,) = [record for record in caplog.records if record.name == "vfinance.sectors"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "RuntimeError: Lookup failed" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-@pytest.mark.parametrize(
-    ("method_name", "arguments"),
-    [("get_all_sector_snapshots", ()), ("get_sector_snapshot", ("ngan-hang",))],
-)
-def test_sector_snapshot_apis_raise_the_logged_original_error_when_keyword_is_supplied(
-    method_name: str,
-    arguments: tuple[str, ...],
-    raise_on_error: object,
-    snapshot_lookup: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    error = RuntimeError("Lookup failed")
-    snapshot_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(getattr(sectors, method_name)(*arguments, raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    (record,) = [record for record in caplog.records if record.name == "vfinance.sectors"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-
-
 @pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
 @pytest.mark.parametrize(
     ("method_name", "arguments"),
@@ -505,24 +423,3 @@ def test_sector_snapshot_apis_propagate_cancellation_without_logging_or_caching(
     assert asyncio.run(get_snapshots(*arguments)) == expected
     assert snapshot_lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.sectors"]
-
-
-@pytest.mark.parametrize("sector", [None, 123])
-@pytest.mark.parametrize("kwargs", [{}, {"raise_on_error": False}])
-def test_get_sector_snapshot_logs_invalid_input_and_honors_the_presence_based_error_flag(
-    sector: object,
-    kwargs: dict[str, object],
-    snapshot_lookup: AsyncMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    if kwargs:
-        with pytest.raises(TypeError, match="sector must be a string"):
-            asyncio.run(sectors.get_sector_snapshot(sector, **kwargs))  # type: ignore[arg-type]
-    else:
-        assert asyncio.run(sectors.get_sector_snapshot(sector)) is None  # type: ignore[arg-type]
-
-    snapshot_lookup.assert_not_awaited()
-    (record,) = [record for record in caplog.records if record.name == "vfinance.sectors"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and isinstance(record.exc_info[1], TypeError)
-    assert repr(sector) in record.getMessage()

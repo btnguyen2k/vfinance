@@ -135,7 +135,9 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             including non-strings, are skipped; duplicate normalized symbols
             are requested only once.
         **kwargs (object): Optional lookup preferences. Other keywords are
-            ignored. Supported option:
+            ignored. Supported options:
+            batch_size (int): Maximum symbols per batch. Missing, boolean,
+                non-integer, or non-positive values use the default of 20.
             delay_seconds_between_batch (int | float): Pause endpoint in
                 seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
                 or non-positive values use 0.5. Before another batch, pause for
@@ -146,9 +148,9 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
         dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles keyed
             by uppercase bare ticker codes, omitting missing symbols. Empty or
             entirely invalid input returns an empty dict without a request.
-            Requests use batches of at most 20 symbols. An HTTP error stops the
-            lookup and returns profiles collected from earlier batches, or an
-            empty dict if none succeeded.
+            Requests use batches of at most batch_size symbols. An HTTP error
+            stops the lookup and returns profiles collected from earlier
+            batches, or an empty dict if none succeeded.
 
     Raises:
         TypeError: tickers is not a list.
@@ -167,6 +169,9 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
     if not isinstance(tickers, list):
         raise TypeError("tickers must be a list")
     delay = _get_batch_delay(kwargs.get("delay_seconds_between_batch"))
+    batch_size = kwargs.get("batch_size")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+        batch_size = 20
     symbols = []
     for ticker in tickers:
         try:
@@ -176,8 +181,8 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
     symbols = list(dict.fromkeys(symbols))
 
     profiles = {}
-    for start in range(0, len(symbols), 20):
-        batch = symbols[start : start + 20]
+    for start in range(0, len(symbols), batch_size):
+        batch = symbols[start : start + batch_size]
         started = perf_counter()
         successful = False
         fetched = 0
@@ -208,7 +213,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             if successful:
                 _logger.info(
                     "DNSE ticker batch %d: time_taken=%.3fs, status=successful, fetched=%d, total_fetched=%d/%d",
-                    start // 20 + 1,
+                    start // batch_size + 1,
                     elapsed,
                     fetched,
                     len(profiles),
@@ -217,11 +222,13 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             else:
                 _logger.info(
                     "DNSE ticker batch %d: time_taken=%.3fs, status=error",
-                    start // 20 + 1,
+                    start // batch_size + 1,
                     elapsed,
                 )
-        if start + 20 < len(symbols):
-            await asyncio.sleep(random.uniform(delay / 2, delay))
+        if start + batch_size < len(symbols):
+            delay_time = random.uniform(delay / 2, delay)
+            _logger.info("Pausing %.3fs before next batch", delay_time)
+            await asyncio.sleep(delay_time)
     return profiles
 
 

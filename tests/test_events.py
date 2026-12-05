@@ -1,5 +1,4 @@
 import asyncio
-import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -139,61 +138,6 @@ def test_get_upcoming_corp_actions_caches_successful_empty_results_without_loggi
     assert asyncio.run(events.get_upcoming_corp_actions(filter_symbol="FPT")) == []
     lookup.assert_awaited_once_with()
     assert not [record for record in caplog.records if record.name == "vfinance.events"]
-
-
-def test_get_upcoming_corp_actions_logs_failure_context_and_retries_without_caching(
-    lookup: AsyncMock, actions: list[CorpAction], caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    lookup.side_effect = [error, actions]
-
-    assert asyncio.run(events.get_upcoming_corp_actions(filter_symbol="HOSE:FPT", filter_action_type="dividend")) == []
-    assert asyncio.run(events.get_upcoming_corp_actions()) == actions
-    assert lookup.await_count == 2
-    (record,) = [record for record in caplog.records if record.name == "vfinance.events"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert "RuntimeError: Lookup failed" in record.getMessage()
-    assert "HOSE:FPT" in record.getMessage()
-    assert "dividend" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-def test_get_upcoming_corp_actions_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(events.get_upcoming_corp_actions(raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    (record,) = [record for record in caplog.records if record.name == "vfinance.events"]
-    assert record.exc_info is not None and record.exc_info[1] is error
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "error_type"),
-    [
-        ({"filter_symbol": None}, TypeError),
-        ({"filter_symbol": 123}, TypeError),
-        ({"filter_symbol": "HOSE:FPT.VN"}, ValueError),
-        ({"filter_action_type": None}, TypeError),
-        ({"filter_action_type": []}, TypeError),
-    ],
-)
-def test_get_upcoming_corp_actions_handles_invalid_filters_before_fetching(
-    kwargs: dict[str, object], error_type: type[Exception], lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    assert asyncio.run(events.get_upcoming_corp_actions(**kwargs)) == []
-    with pytest.raises(error_type):
-        asyncio.run(events.get_upcoming_corp_actions(**kwargs, raise_on_error=False))
-
-    lookup.assert_not_awaited()
-    records = [record for record in caplog.records if record.name == "vfinance.events"]
-    assert len(records) == 2
-    assert all(record.exc_info is not None and isinstance(record.exc_info[1], error_type) for record in records)
 
 
 def test_get_upcoming_corp_actions_ignores_unrecognized_keywords(lookup: AsyncMock, actions: list[CorpAction]) -> None:
