@@ -394,13 +394,13 @@ def test_get_info_multi_uses_valid_batch_delay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     transport.return_value = HttpResponse(status=200, content='{"data": []}')
-    jitter = (0.25 + delay) / 2
+    jitter = delay * 0.75
     uniform = Mock(return_value=jitter)
     monkeypatch.setattr(random, "uniform", uniform)
 
     asyncio.run(_dnse.get_info_multi([f"S{i}" for i in range(21)], delay_seconds_between_batch=delay))
 
-    uniform.assert_called_once_with(0.25, delay)
+    uniform.assert_called_once_with(delay / 2, delay)
     batch_sleep.assert_awaited_once_with(jitter)
 
 

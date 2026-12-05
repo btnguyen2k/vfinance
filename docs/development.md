@@ -198,9 +198,10 @@ validation, and transport exceptions propagate unchanged. The JSON uses
 `vfinance._dnse.get_info_multi(tickers)` uses the same profile parser for bulk
 lookups. It skips malformed entries in the input list, normalizes and de-duplicates
 symbols, and requests up to 20 symbols per call. Between batches it asynchronously
-pauses for a uniformly random duration between 0.25 seconds and the positive
-`delay_seconds_between_batch` option (default 0.5 seconds). Boolean, nonnumeric,
-non-finite, and non-positive values use the default. Missing symbols are omitted.
+pauses for a uniformly random duration between `delay / 2` and `delay`, where
+`delay` is the positive `delay_seconds_between_batch` option (default 0.5 seconds).
+Boolean, nonnumeric, non-finite, and non-positive values use the default.
+Missing symbols are omitted.
 Results are always keyed by normalized uppercase bare ticker codes.
 An HTTP error stops further requests and returns the profiles already collected,
 or `{}` when none have been collected. Network, decoding, and profile validation

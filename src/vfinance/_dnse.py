@@ -139,8 +139,8 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
             delay_seconds_between_batch (int | float): Pause endpoint in
                 seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
                 or non-positive values use 0.5. Before another batch, pause for
-                a uniformly random duration between 0.25 seconds and this value.
-                Positive values below 0.25 are used unchanged.
+                a uniformly random duration between half this value and the
+                full value.
 
     Returns:
         dict[str, vfinance.models.SymbolInfo]: Matching immutable profiles keyed
@@ -221,7 +221,7 @@ async def get_info_multi(tickers: list[str], **kwargs: object) -> dict[str, mode
                     elapsed,
                 )
         if start + 20 < len(symbols):
-            await asyncio.sleep(random.uniform(0.25, delay))
+            await asyncio.sleep(random.uniform(delay / 2, delay))
     return profiles
 
 
@@ -784,10 +784,10 @@ async def get_upcoming_corp_actions(**kwargs: object) -> list[models.CorpAction]
             ignored. Supported option:
             delay_seconds_between_batch (int | float): Pause endpoint in
                 seconds, default 0.5. Missing, boolean, nonnumeric, non-finite,
-                or non-positive values use 0.5. Before another action page or
-                listing-profile batch, pause for a uniformly random duration
-                between 0.25 seconds and this value. Positive values below 0.25
-                are used unchanged.
+                or non-positive values use 0.5. Before another action page,
+                pause for a uniformly random duration between 0.25 seconds
+                and this value. Between listing-profile batches, the range is
+                half this value to the full value.
 
     Returns:
         list[vfinance.models.CorpAction]: Actions in first-seen response order,
