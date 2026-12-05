@@ -276,7 +276,7 @@ async def get_history(ticker: str, num_days: int = 30, **kwargs: object) -> list
             corp_actions = list(await _dnse.get_corp_actions_history(key))
         actions_by_date: dict[date, list[models.CorpAction]] = {}
         seen_actions: set[tuple[date, utils.CorpActionType, float | None, float | None]] = set()
-        for action in corp_actions:
+        for action in corp_actions or []:
             if action.symbol != key or action.action_type not in _HISTORY_ACTION_TYPES:
                 continue
             ex_rights_date = action.ex_rights_date
