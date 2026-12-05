@@ -47,6 +47,16 @@ permission. The merge-back PR uses the current `release` branch, not a snapshot
 of C, and may include later commits. Create or reuse it after the GitHub release
 succeeds, without waiting for PyPI publication.
 
+## Testing rules
+
+- When changing or refactoring existing code, do not modify any existing tests.
+  Run them unchanged. Report any failures, explain why they fail, and suggest
+  fixes without applying changes to existing tests.
+- When adding a new method or function, also add black-box tests based only on
+  the user's requirements for that method or function and its documentation.
+  Do not inspect its detailed implementation to design tests or write tests
+  merely to cover individual statements.
+
 ## Architecture
 
 - vfinance is a typed, `src`-layout library for Vietnam stock-market data.

@@ -1,5 +1,12 @@
 # vfinance Release Notes
 
+## 2026-12-05 - v0.3.1
+
+### Fixed/Improvements
+
+- Fix(events): parse comma and dot decimals in corporate actions
+- Patch(stocks): adjust profile batch pauses
+
 ## 2026-12-04 - v0.3.0
 
 ### Added/Refactoring/Deprecation
