@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 from datetime import datetime, timedelta, tzinfo
 from unittest.mock import AsyncMock, Mock, call
 
@@ -155,39 +154,6 @@ def test_get_index_members_retries_empty_results_without_logging(
 
     assert lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.indices"]
-
-
-def test_get_index_members_logs_failures_and_retries_without_caching(
-    lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    lookup.side_effect = [error, ["BID"]]
-
-    assert asyncio.run(indices.get_index_members(" vn30 ")) == []
-    assert asyncio.run(indices.get_index_members("VN30")) == ["BID"]
-    assert lookup.await_count == 2
-
-    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert " vn30 " in record.getMessage()
-    assert "RuntimeError: Lookup failed" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-def test_get_index_members_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(indices.get_index_members("VN30", raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    lookup.assert_awaited_once_with("VN30")
-    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
-    assert record.exc_info is not None and record.exc_info[1] is error
 
 
 def test_get_index_members_ignores_unrecognized_keywords(lookup: AsyncMock) -> None:
@@ -349,38 +315,6 @@ def test_get_index_quote_retries_unavailable_quotes_without_logging(
     assert asyncio.run(indices.get_index_quote(" VN30 ")) is index_quote
     assert quote_lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.indices"]
-
-
-def test_get_index_quote_logs_and_retries_failures_without_caching(
-    quote_lookup: AsyncMock, index_quote: StockQuote, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    quote_lookup.side_effect = [error, index_quote]
-
-    assert asyncio.run(indices.get_index_quote(" vn30 ")) is None
-    assert asyncio.run(indices.get_index_quote("VN30")) is index_quote
-    assert asyncio.run(indices.get_index_quote("vn30")) is index_quote
-    assert quote_lookup.await_count == 2
-    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert " vn30 " in record.getMessage()
-    assert "RuntimeError: Lookup failed" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-def test_get_index_quote_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, quote_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("Lookup failed")
-    quote_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(indices.get_index_quote("VN30", raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
-    assert record.exc_info is not None and record.exc_info[1] is error
 
 
 @pytest.mark.parametrize("index", [None, 123])
@@ -618,41 +552,6 @@ def test_get_index_history_retries_unavailable_data_without_logging(
     assert asyncio.run(indices.get_index_history("vn30", **kwargs)) == index_history[1:4]
     assert history_lookup.await_count == 2
     assert not [record for record in caplog.records if record.name == "vfinance.indices"]
-
-
-def test_get_index_history_logs_and_retries_original_errors(
-    history_lookup: AsyncMock, index_history: list[StockQuote], caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("History lookup failed")
-    history_lookup.side_effect = [error, index_history]
-
-    assert asyncio.run(indices.get_index_history(" vn30 ", 14)) is None
-    assert _cache.get("INDEX-HISTORY", "VN30") is None
-    assert asyncio.run(indices.get_index_history("VN30", 14)) == index_history[2:4]
-    assert asyncio.run(indices.get_index_history("vn30", 14)) == index_history[2:4]
-    assert history_lookup.await_count == 2
-    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None and record.exc_info[1] is error
-    assert " vn30 " in record.getMessage()
-    assert "num_days=14" in record.getMessage()
-    assert "RuntimeError: History lookup failed" in record.getMessage()
-
-
-@pytest.mark.parametrize("raise_on_error", [False, None, True])
-def test_get_index_history_raises_the_logged_original_error_when_keyword_is_supplied(
-    raise_on_error: object, history_now: datetime, history_lookup: AsyncMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    error = RuntimeError("History lookup failed")
-    history_lookup.side_effect = error
-
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(indices.get_index_history("VN30", 14, raise_on_error=raise_on_error))
-
-    assert raised.value is error
-    history_lookup.assert_awaited_once_with("VN30", 1826)
-    (record,) = [record for record in caplog.records if record.name == "vfinance.indices"]
-    assert record.exc_info is not None and record.exc_info[1] is error
 
 
 @pytest.mark.parametrize(

@@ -11,7 +11,7 @@ from vfinance import _dnse as dnse
 
 async def main() -> None:
     members = await dnse.get_index_members("HOSE")
-    multi_info = await dnse.get_info_multi(members, delay_seconds_between_batch=2.0)
+    multi_info = await dnse.get_info_multi(members, delay_seconds_between_batch=5.0, batch_size=50)
     print(f"Number of members retrieved: {len(members)}")
     sector_map: dict[str, str] = {}
     for info in multi_info.values():

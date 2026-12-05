@@ -1,5 +1,11 @@
 # vfinance Release Notes
 
+## 2026-12-05 - v0.3.2
+
+### Added/Refactoring/Deprecation
+
+- Feat(stocks): support configurable profile batch sizes
+
 ## 2026-12-05 - v0.3.1
 
 ### Fixed/Improvements
