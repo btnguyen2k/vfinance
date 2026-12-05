@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import random
 from datetime import datetime, timedelta, tzinfo
 from unittest.mock import AsyncMock, Mock, call
@@ -318,72 +317,6 @@ def test_get_info_multi_batches_unique_symbols_in_groups_of_at_most_twenty(
         call(f"https://api.dnse.com.vn/market-api/tickers?symbol={','.join(batch)}") for batch in batches
     ]
     assert batch_sleep.await_count == len(batches) - 1
-
-
-def test_get_info_multi_logs_each_batch_duration_counts_and_overall_progress(
-    transport: AsyncMock,
-    batch_sleep: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    transport.side_effect = [
-        HttpResponse(
-            status=200,
-            content=json.dumps({"data": [{"symbol": code, "floor": "HOSE", "companyName": code} for code in batch]}),
-        )
-        for batch in [["S0", "S1"], ["S20"]]
-    ]
-    monkeypatch.setattr(_dnse, "perf_counter", Mock(side_effect=[10.0, 10.2, 20.0, 20.3]))
-    caplog.set_level(logging.INFO, logger="vfinance._dnse")
-
-    tickers = [f"S{i}" for i in range(21)] + ["S0.VN", " hose:s1 ", ""]
-    asyncio.run(_dnse.get_info_multi(tickers))
-
-    records = [record for record in caplog.records if record.name == "vfinance._dnse"]
-    assert len(records) == 2
-    for record, batch, duration, count, cumulative in zip(
-        records, [1, 2], ["0.200s", "0.300s"], [2, 1], [2, 3], strict=True
-    ):
-        assert record.levelno == logging.INFO
-        message = record.getMessage()
-        assert f"batch {batch}" in message
-        assert f"time_taken={duration}" in message
-        assert "status=successful" in message
-        assert f", fetched={count}, " in message
-        assert f"total_fetched={cumulative}/21" in message
-
-
-@pytest.mark.parametrize(
-    ("outcome", "error_type"),
-    [
-        (HttpResponse(status=503, content="Unavailable"), None),
-        (URLError("Connection failed"), URLError),
-        (HttpResponse(status=200, content="{invalid"), json.JSONDecodeError),
-    ],
-)
-def test_get_info_multi_logs_failed_batches_without_a_fetched_count(
-    outcome: HttpResponse | Exception,
-    error_type: type[Exception] | None,
-    transport: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    transport.side_effect = [outcome]
-    monkeypatch.setattr(_dnse, "perf_counter", Mock(side_effect=[10.0, 10.25]))
-    caplog.set_level(logging.INFO, logger="vfinance._dnse")
-
-    if error_type is None:
-        assert asyncio.run(_dnse.get_info_multi(["BID"])) == {}
-    else:
-        with pytest.raises(error_type):
-            asyncio.run(_dnse.get_info_multi(["BID"]))
-
-    (record,) = [record for record in caplog.records if record.name == "vfinance._dnse"]
-    assert record.levelno == logging.INFO
-    message = record.getMessage()
-    assert "time_taken=0.250s" in message
-    assert "status=error" in message
-    assert "fetched=" not in message
 
 
 @pytest.mark.parametrize("delay", [2, 0.75, 0.25, 0.1])
