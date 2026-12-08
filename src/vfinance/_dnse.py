@@ -915,14 +915,17 @@ def _parse_corp_action(entry: dict[str, object], profile: models.SymbolInfo) -> 
             descriptions,
         )
         if match is None:
-            raise ValueError(f"DNSE corporate-action details for {profile.symbol} are missing a share ratio")
-        first = _parse_corp_action_number(match[1])
-        if match[2] is None:
-            ratio = first / 100
+            if _find_corp_action_detail(r"t[ỷỉ]\s*lệ\b", descriptions) is not None:
+                raise ValueError(f"DNSE corporate-action details for {profile.symbol} are missing a share ratio")
+            ratio = 0.01
         else:
-            if first == 0:
-                raise ValueError("DNSE corporate-action share ratio denominator must be positive")
-            ratio = _parse_corp_action_number(match[2]) / first
+            first = _parse_corp_action_number(match[1])
+            if match[2] is None:
+                ratio = first / 100
+            else:
+                if first == 0:
+                    raise ValueError("DNSE corporate-action share ratio denominator must be positive")
+                ratio = _parse_corp_action_number(match[2]) / first
     if action_type == utils.ISSUE_SHARES:
         match = _find_corp_action_detail(
             rf"giá\s*({_CORP_ACTION_NUMBER})\s*đồng\s*/\s*CP\b",
