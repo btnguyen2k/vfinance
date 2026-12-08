@@ -1,5 +1,11 @@
 # vfinance Release Notes
 
+## 2026-12-08 - v0.3.4
+
+### Fixed/Improvements
+
+- Patch(corp-action): handle cases where share ratio is missing in DNSE corporate-action details
+
 ## 2026-12-05 - v0.3.3
 
 ### Added/Refactoring/Deprecation

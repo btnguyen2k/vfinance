@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "vfinance"
-version = "0.3.3"
+version = "0.3.4"
 description = "Fetch Vietnam stock market data from public sources"
 readme = "README.md"
 requires-python = ">=3.12"
