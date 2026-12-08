@@ -626,6 +626,9 @@ no thousands separators: both `,` and `.` are decimal separators for amounts
 and share ratios. For example, `226.9` and `226,9` both mean 226.9 VND per share,
 while `13,500` means 13.5 VND per share. Missing or invalid issuance prices raise
 an error. Share ratios divide new or offered shares by existing shares.
+For `BONUS_SHARES`, `STOCK_DIVIDEND`, and `ISSUE_SHARES`, an announcement
+without a share-ratio label uses `0.01` (1%). A stated but unparseable ratio
+still raises an error.
 
 `vfinance._dnse.get_corp_actions_history(ticker, **kwargs)` retrieves all
 available per-symbol history from `/senses-api/corporate-actions/history`,

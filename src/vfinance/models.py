@@ -95,6 +95,8 @@ class CorpAction(BaseModel):
             applicable.
         ratio (float | None): Finite number of new or offered shares per
             existing share, or None when not applicable.
+            For BONUS_SHARES, STOCK_DIVIDEND, and ISSUE_SHARES, lookups use
+            0.01 (1%) when the announcement omits ratio details.
 
     Raises:
         pydantic.ValidationError: A stored field is missing, a value has an
